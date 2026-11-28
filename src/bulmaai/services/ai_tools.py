@@ -42,7 +42,9 @@ ASK_TOOL = "ask_requester"
 ACTION_TOOL = "offer_action"
 CONTROL_TOOLS = (ASK_TOOL, ACTION_TOOL)  # local, no lookup: they only attach controls to the reply
 PATCH_NOTES_EXCERPT_CHARS = 1500
-IDENTITY_TOOLS = frozenset({"get_patreon_status", "get_user_bug_reports", "search_known_issues", "get_latest_releases"})
+IDENTITY_TOOLS = frozenset(
+    {"get_patreon_status", "get_user_bug_reports", "search_known_issues", "get_latest_releases", "server_channels"}
+)
 ACCOUNT_TOPIC_RE = re.compile(
     r"(?i)\b(patreon|patron|beta|alpha|whitelist|allowlist|white[- ]?list|dev[- ]?jar|jar|tier|"
     r"access|acceso|acesso|gift|gifted|regalo|presente|role|rol|cargo|subscri\w*|suscri\w*|assin\w*)\b"
@@ -343,6 +345,91 @@ async def search_code_notes(query: str = "", _bot_context: Any = None) -> dict[s
     }
 
 
+CHANNEL_TYPES = frozenset({"text", "news", "forum"})
+CHANNEL_READ_PINS = 5
+CHANNEL_READ_RECENT = 15
+CHANNEL_MESSAGE_CHARS = 400
+
+
+def _server_guild(bot: Any, settings: Any, member: Any) -> Any:
+    if member is not None:
+        return member.guild
+    getter = getattr(bot, "get_guild", None)
+    return getter(settings.panel_guild_id) if getter else None
+
+
+def _can_view(channel: Any, who: Any) -> bool:
+    return who is not None and bool(channel.permissions_for(who).view_channel)
+
+
+def _perk_roles(guild: Any, settings: Any) -> list[Any]:
+    perk_ids = {*settings.patreon_access_role_ids, *settings.dev_jar_tester_role_ids}
+    return [role for role in guild.roles if role.id in perk_ids]
+
+
+def _channel_entry(channel: Any, guild: Any, perk_roles: list[Any]) -> dict[str, Any]:
+    entry: dict[str, Any] = {
+        "id": str(channel.id),
+        "mention": f"<#{channel.id}>",
+        "name": channel.name,
+        "category": channel.category.name if channel.category else None,
+        "type": str(channel.type),
+        "topic": (channel.topic or "")[:300] or None,
+    }
+    if not _can_view(channel, guild.default_role):
+        entry["only_for_roles"] = [role.name for role in perk_roles if _can_view(channel, role)] or ["restricted"]
+    return entry
+
+
+def _message_line(message: Any) -> str:
+    author = getattr(message.author, "display_name", None) or "someone"
+    return f"{author}: {(message.content or '[attachment/embed]')[:CHANNEL_MESSAGE_CHARS]}"
+
+
+async def _read_channel(channel: Any) -> dict[str, Any]:
+    if str(channel.type) == "forum":
+        return {"recent_posts": [thread.name for thread in list(channel.threads)[:CHANNEL_READ_RECENT]]}
+    try:
+        pins = (await channel.pins())[:CHANNEL_READ_PINS]
+        recent = [message async for message in channel.history(limit=CHANNEL_READ_RECENT)]
+    except Exception:
+        log.exception("Channel read failed", extra={"event": "server_channel_read_failed", "channel": channel.id})
+        return {"error": "Couldn't read that channel."}
+    return {
+        "pinned": [_message_line(message) for message in pins],
+        "recent_oldest_first": [_message_line(message) for message in reversed(recent)],
+    }
+
+
+async def server_channels(
+    channel_id: str | None = None, discord_user_id: str | None = None, _bot_context: Any = None
+) -> dict[str, Any]:
+    """The server's channels the requester can see, plus patron/tester perk channels (so the AI can say a perk chat
+    exists and who it's for). Staff-only channels never show. channel_id reads that channel's pins and latest
+    messages, only when the requester can actually see it."""
+    settings = _settings(_bot_context)
+    member = _find_member(_bot_context, int(discord_user_id or 0))
+    guild = _server_guild(_bot_context, settings, member)
+    if guild is None:
+        return {"error": "Couldn't see the server right now."}
+    perk_roles = _perk_roles(guild, settings)
+    listed = [
+        channel
+        for channel in guild.channels
+        if str(channel.type) in CHANNEL_TYPES
+        and any(_can_view(channel, who) for who in (guild.default_role, member, *perk_roles))
+    ]
+    if not channel_id:
+        return {"channels": [_channel_entry(channel, guild, perk_roles) for channel in listed]}
+    channel = next((channel for channel in listed if str(channel.id) == str(channel_id).strip("<#>")), None)
+    if channel is None:
+        return {"error": "No such channel. Call server_channels without channel_id for the list."}
+    entry = _channel_entry(channel, guild, perk_roles)
+    if not (_can_view(channel, guild.default_role) or _can_view(channel, member)):
+        return {**entry, "note": "The requester can't see this channel, so its messages aren't shown."}
+    return {**entry, **await _read_channel(channel)}
+
+
 async def ask_requester(_bot_context: Any = None, **spec: Any) -> dict[str, Any]:
     """Local, no lookup: validates the controls (ui/ai_asks.validate_ask). ai_client hands the last valid spec to the
     reply that gets sent; it never suppresses the reply."""
@@ -407,6 +494,21 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "requester is a patron. Never mention a dev jar version that isn't in this output.",
         {
             "include_patch_notes": {"type": "boolean", "description": "Include a patch notes excerpt."},
+            "discord_user_id": _USER_ID_PROPERTY,
+        },
+    ),
+    "server_channels": _function_schema(
+        "server_channels",
+        "The DragonMineZ Discord server's channels: name, mention, category, topic, and only_for_roles when it isn't "
+        "public (e.g. a patron-only chat and which tiers get it). Pass channel_id to read that channel's pinned and "
+        "latest messages and learn what it's for. Use it for any question about a channel, a chat, where to post or "
+        "find something, or what a role or perk unlocks on Discord, instead of saying you don't know. Mention "
+        "channels as <#id>.",
+        {
+            "channel_id": {
+                "type": ["string", "null"],
+                "description": "Null lists the channels; an id from that list reads the channel.",
+            },
             "discord_user_id": _USER_ID_PROPERTY,
         },
     ),
@@ -606,6 +708,7 @@ TOOL_FUNCS = {
     "get_user_bug_reports": get_user_bug_reports,
     "search_known_issues": search_known_issues,
     "get_latest_releases": get_latest_releases,
+    "server_channels": server_channels,
     "list_mod_files": list_mod_files,
     "read_mod_file": read_mod_file,
     ASK_TOOL: ask_requester,

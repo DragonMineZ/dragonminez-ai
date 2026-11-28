@@ -268,5 +268,55 @@ class PrefetchTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first, second)
 
 
+def _ns(**kwargs):
+    return types.SimpleNamespace(**kwargs)
+
+
+class ServerChannelsToolTests(unittest.IsolatedAsyncioTestCase):
+    def _server(self, member_role_ids):
+        everyone, patron, staff = _ns(id=1, name="@everyone"), _ns(id=10, name="Patron"), _ns(id=99, name="Staff")
+        member = _ns(id=123, roles=[_ns(id=i) for i in member_role_ids])
+
+        def channel(cid, name, viewers):
+            def permissions_for(who):
+                ids = {r.id for r in who.roles} if hasattr(who, "roles") else {who.id}
+                return _ns(view_channel=bool(ids & viewers))
+            msg = _ns(author=_ns(display_name="Shokkoh"), content="welcome patrons")
+
+            async def pins():
+                return [msg]
+
+            async def history(limit):
+                yield msg
+
+            return _ns(id=cid, name=name, type="text", category=None, topic=None,
+                       permissions_for=permissions_for, pins=pins, history=history)
+
+        channels = [channel(5, "general", {1}), channel(6, "patron-chat", {10}), channel(7, "staff", {99})]
+        guild = _ns(default_role=everyone, roles=[everyone, patron, staff], channels=channels,
+                    get_member=lambda uid: member if uid == 123 else None)
+        member.guild = guild
+        return _ns(settings=_settings(), guilds=[guild])
+
+    async def test_lists_public_and_perk_channels_but_never_staff_ones(self) -> None:
+        result = await ai_tools.server_channels(None, "123", _bot_context=self._server([]))
+        by_name = {c["name"]: c for c in result["channels"]}
+        self.assertEqual(set(by_name), {"general", "patron-chat"})
+        self.assertEqual(by_name["patron-chat"]["only_for_roles"], ["Patron"])
+        self.assertNotIn("only_for_roles", by_name["general"])
+
+    async def test_reads_a_perk_channel_only_for_members_who_can_see_it(self) -> None:
+        outsider = await ai_tools.server_channels("6", "123", _bot_context=self._server([]))
+        self.assertNotIn("recent_oldest_first", outsider)
+        patron = await ai_tools.server_channels("<#6>", "123", _bot_context=self._server([10]))
+        self.assertEqual(patron["recent_oldest_first"], ["Shokkoh: welcome patrons"])
+        staff = await ai_tools.server_channels("7", "123", _bot_context=self._server([]))
+        self.assertIn("error", staff)
+
+    def test_is_an_identity_lookup(self) -> None:
+        self.assertIn("server_channels", ai_tools.IDENTITY_TOOLS)
+        self.assertIn("server_channels", ai_tools.LOOKUP_TOOL_NAMES)
+
+
 if __name__ == "__main__":
     unittest.main()

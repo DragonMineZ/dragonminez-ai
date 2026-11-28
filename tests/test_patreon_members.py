@@ -103,6 +103,51 @@ class SyncTests(unittest.IsolatedAsyncioTestCase):
             replace_all.assert_not_awaited()
 
 
+class ShadowTests(unittest.IsolatedAsyncioTestCase):
+    SETTINGS = SimpleNamespace(
+        patreon_supporter_role_id=None, patreon_contributor_role_id=7, patreon_benefactor_role_id=8,
+        patreon_test_user_ids=(9,), panel_guild_id=1, dev_jar_tester_role_ids=(50,),
+    )
+
+    @staticmethod
+    def patron(user_id, titles=("Contributor",), status="active_patron", charge="Paid"):
+        return PatreonMember(f"m{user_id}", user_id, status, ("t",), titles, None, charge, None)
+
+    @staticmethod
+    def person(user_id, *role_ids):
+        return SimpleNamespace(id=user_id, bot=False, roles=[SimpleNamespace(id=r) for r in role_ids])
+
+    def test_role_diffs(self):
+        members = [
+            self.patron(1),                                   # contributor, has the role: fine
+            self.patron(2, ("Benefactor",)),                  # should be benefactor, has contributor
+            self.patron(3, charge="Declined"),                # declined: should have nothing, still has the role
+            self.patron(4, ("Supporter",)),                   # supporter role not set: can't be checked
+            self.patron(5),                                   # tester: skipped
+            self.patron(9),                                   # test user: skipped
+        ]
+        people = [
+            self.person(1, 7), self.person(2, 7), self.person(3, 7), self.person(4),
+            self.person(5, 50), self.person(9), self.person(6, 8),  # 6: benefactor role, not in Patreon
+        ]
+        diffs = patreon_members.role_diffs(members, people, self.SETTINGS, skip_role_ids=(50,))
+        self.assertEqual(
+            [(d.user_id, d.expected, d.actual) for d in diffs],
+            [(2, "benefactor", "contributor"), (3, None, "contributor"), (6, None, "benefactor")],
+        )
+        self.assertEqual(diffs[0].line(), "<@2>: should be benefactor, has contributor")
+
+    async def test_shadow_check_logs_only_when_the_differences_change(self):
+        holder = self.person(6, 8)
+        guild = SimpleNamespace(get_member=lambda _id: None, get_role=lambda role_id: SimpleNamespace(members=[holder] if role_id == 8 else []))
+        cog = PatreonMembersCog(SimpleNamespace(settings=self.SETTINGS, get_guild=lambda _id: guild))
+        with patch("bulmaai.cogs.patreon_members.panel_logs.record", AsyncMock()) as record:
+            await cog.shadow_check([])
+            await cog.shadow_check([])
+        record.assert_awaited_once()
+        self.assertIn("1 differences", record.await_args.args[1])
+
+
 class CheckCardTests(unittest.IsolatedAsyncioTestCase):  # py-cord views need a running loop
     def test_diagnosis(self):
         tiers = (ELIGIBLE_TIER,)

@@ -182,6 +182,77 @@ def _test_member(discord_user_id: int, settings) -> PatreonMember:
     )
 
 
+TIER_ORDER = ("supporter", "contributor", "benefactor")
+
+
+def tier_roles(settings) -> dict[int, str]:
+    """Discord role id → tier key, for the tier roles that are configured."""
+    pairs = (
+        (getattr(settings, "patreon_supporter_role_id", None), "supporter"),
+        (getattr(settings, "patreon_contributor_role_id", None), "contributor"),
+        (getattr(settings, "patreon_benefactor_role_id", None), "benefactor"),
+    )
+    return {int(role_id): tier for role_id, tier in pairs if role_id}
+
+
+def top_tier(tiers) -> str | None:
+    """The highest of these tier keys (unknown ones ignored), or None."""
+    ranked = [TIER_ORDER.index(tier) for tier in tiers if tier in TIER_ORDER]
+    return TIER_ORDER[max(ranked)] if ranked else None
+
+
+def role_tier(roles, settings) -> str | None:
+    """The highest tier among a member's roles."""
+    mapping = tier_roles(settings)
+    return top_tier(mapping.get(getattr(role, "id", None)) for role in roles)
+
+
+def pays(patron_status: str | None, last_charge_status: str | None) -> bool:
+    """Active and not on a declined charge (the Patreon bot takes the role away on a decline)."""
+    return patron_status == "active_patron" and str(last_charge_status or "").lower() != "declined"
+
+
+def expected_tier(member: PatreonMember | None) -> str | None:
+    """The tier role Patreon says this member should hold, read off the tier titles."""
+    if member is None or not pays(member.patron_status, member.last_charge_status):
+        return None
+    return top_tier(title.strip().lower() for title in member.tier_titles)
+
+
+@dataclass(frozen=True, slots=True)
+class RoleDiff:
+    user_id: int
+    expected: str | None
+    actual: str | None
+
+    def line(self) -> str:
+        return f"<@{self.user_id}>: should be {self.expected or 'no tier'}, has {self.actual or 'no tier role'}"
+
+
+def role_diffs(members: list[PatreonMember], guild_members, settings, *, skip_role_ids=()) -> list[RoleDiff]:
+    """Shadow check: everyone in the guild whose tier role doesn't match what Patreon says. Changes nothing.
+    A member with several memberships counts by the best one; holders of skip_role_ids (testers) are left out."""
+    expected: dict[int, str | None] = {}
+    for member in members:
+        tier = expected_tier(member)
+        expected[member.discord_user_id] = top_tier((expected.get(member.discord_user_id), tier))
+    configured = set(tier_roles(settings).values())  # a tier without a role set can't be checked yet
+    expected = {user_id: tier if tier in configured else None for user_id, tier in expected.items()}
+    skip_roles = {int(role_id) for role_id in skip_role_ids}
+    test_ids = set(getattr(settings, "patreon_test_user_ids", ()) or ())
+    diffs = []
+    for guild_member in guild_members:
+        if getattr(guild_member, "bot", False) or guild_member.id in test_ids:
+            continue
+        roles = getattr(guild_member, "roles", ())
+        if skip_roles.intersection(getattr(role, "id", None) for role in roles):
+            continue
+        want, have = expected.get(guild_member.id), role_tier(roles, settings)
+        if want != have:
+            diffs.append(RoleDiff(guild_member.id, want, have))
+    return sorted(diffs, key=lambda diff: diff.user_id)
+
+
 async def lookup(discord_user_id: int, settings) -> PatreonMember | None:
     """get_member_by_discord, except test users (setting patreon_test_user_ids) always get the stand-in patron."""
     if is_test_user(discord_user_id, settings):

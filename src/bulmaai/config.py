@@ -169,6 +169,7 @@ DEFAULT_PATREON_ELIGIBLE_TIER_IDS: Sequence[str] = (
 DEFAULT_PATREON_ADMIN_PING_ROLE_ID = 1309022450671161476
 DEFAULT_PATREON_CONTRIBUTOR_ROLE_ID = 1287877272224665640
 DEFAULT_PATREON_BENEFACTOR_ROLE_ID = 1287877305259130900
+DEFAULT_PATREON_ONBOARDING_FALLBACK_CHANNEL_ID = 1287883800805642351
 DEFAULT_PATREON_OAUTH_REDIRECT_URI = "https://downloads.dragonminez.com/patreon/oauth/callback"
 DEFAULT_DISCORD_OAUTH_REDIRECT_URI = "https://downloads.dragonminez.com/beta-access/discord/callback"
 DEFAULT_DISCORD_OAUTH_CLIENTID = 1336867824815312906
@@ -381,6 +382,8 @@ class Settings:
     patreon_admin_ping_role_id: int | None
     patreon_contributor_role_id: int | None
     patreon_benefactor_role_id: int | None
+    patreon_supporter_role_id: int | None
+    patreon_onboarding_fallback_channel_id: int | None
     bot_restart_channel_id: int | None
     release_webhook_enabled: bool
     release_webhook_host: str
@@ -789,6 +792,11 @@ def _build_settings_from_env() -> Settings:
         patreon_benefactor_role_id=_get_env_int(
             "PATREON_BENEFACTOR_ROLE_ID",
             DEFAULT_PATREON_BENEFACTOR_ROLE_ID,
+        ),
+        patreon_supporter_role_id=_get_env_int("PATREON_SUPPORTER_ROLE_ID"),
+        patreon_onboarding_fallback_channel_id=_get_env_int(
+            "PATREON_ONBOARDING_FALLBACK_CHANNEL_ID",
+            DEFAULT_PATREON_ONBOARDING_FALLBACK_CHANNEL_ID,
         ),
         bot_restart_channel_id=_get_env_int(
             "BOT_RESTART_CHANNEL_ID",

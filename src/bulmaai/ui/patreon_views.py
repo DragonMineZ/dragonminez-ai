@@ -85,15 +85,18 @@ class BetaAccessUsernameModal(discord.ui.Modal):
         await self.on_submit_callback(interaction, (self.username.value or "").strip())
 
 
-def welcome_buttons(*, downloads_channel_url: str | None = None) -> list[discord.ui.Button]:
+def welcome_buttons(
+    *,
+    downloads_channel_url: str | None = None,
+    verify_label: str = "Verify & Get Beta Access",
+    downloads_label: str = "Open Downloads Channel",
+) -> list[discord.ui.Button]:
     """Quick-start buttons on the Patreon welcome DM; the verify click is routed by its custom id."""
     buttons = [
-        discord.ui.Button(
-            label="Verify & Get Beta Access", style=discord.ButtonStyle.success, custom_id=PATREON_WELCOME_VERIFY_CUSTOM_ID
-        )
+        discord.ui.Button(label=verify_label, style=discord.ButtonStyle.success, custom_id=PATREON_WELCOME_VERIFY_CUSTOM_ID)
     ]
     if downloads_channel_url:
-        buttons.append(discord.ui.Button(label="Open Downloads Channel", url=downloads_channel_url))
+        buttons.append(discord.ui.Button(label=downloads_label, url=downloads_channel_url))
     return buttons
 
 

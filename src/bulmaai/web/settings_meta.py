@@ -116,6 +116,8 @@ META: dict[str, tuple[str, str, str]] = {
     "patreon_test_user_ids": ("patreon", "Patreon test users", "TESTING ONLY. These accounts count as active, paid patrons on the first perk tier without Patreon: they get the ticket panel's Patreon check and can claim perks. Their claim PRs open as drafts titled [TEST] and their Tracker items are marked [TEST]. Roles are not touched. Empty it when testing is done."),
     "patreon_contributor_role_id": ("patreon", "Contributor role", "Supporters with this role can gift beta access to 1 person."),
     "patreon_benefactor_role_id": ("patreon", "Benefactor role", "Supporters with this role can gift beta access to 2 people."),
+    "patreon_supporter_role_id": ("patreon", "Supporter role", "Role of the lowest paid tier (no beta). Used for the tier welcome DM and the shadow role check."),
+    "patreon_onboarding_fallback_channel_id": ("patreon", "Onboarding fallback channel", "When a new patron's DMs are closed, their welcome guide is posted here, pinging only them."),
     "patreon_admin_ping_role_id": ("patreon", "Admin ping role", "Not read by any feature at the moment."),
     "patreon_bot_user_id": ("patreon", "Patreon bot user", "User id of the Patreon bot; its role grants trigger the supporter welcome."),
     "patreon_welcome_channel_id": ("patreon", "Welcome channel", "Channel where new Patreon supporters are welcomed."),

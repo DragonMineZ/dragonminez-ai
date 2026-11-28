@@ -3,17 +3,18 @@ import logging
 import discord
 from discord.ext import tasks
 
-from bulmaai.services import patreon_members
+from bulmaai.services import panel_logs, patreon_members
 from bulmaai.utils.lifecycle import ReloadableCog
 
 log = logging.getLogger(__name__)
 
 SYNC_INTERVAL_MINUTES = 60
+SHADOW_LOG_LINES = 50
 
 
 class PatreonMembersCog(ReloadableCog):
-    """Keeps patreon_members (campaign members by their connected Discord account) in step with Patreon. Read-only:
-    it changes no roles or whitelist entries."""
+    """Keeps patreon_members (campaign members by their connected Discord account) in step with Patreon, then runs the
+    shadow role check. Read-only: it changes no roles or whitelist entries."""
 
     def __init__(self, bot: discord.Bot):
         self.bot = bot
@@ -49,7 +50,36 @@ class PatreonMembersCog(ReloadableCog):
             return None
         await patreon_members.replace_all(members)
         log.info("Patreon member sync stored %d members", len(members))
+        try:
+            await self.shadow_check(members)
+        except Exception:
+            log.exception("Patreon shadow role check failed")
         return len(members)
+
+    async def shadow_check(self, members: list[patreon_members.PatreonMember]) -> list[patreon_members.RoleDiff] | None:
+        """Shadow mode (step 2 of replacing the Patreon bot): who should hold which tier role vs. who does. Logged to
+        the panel when the set changes; no role is touched."""
+        settings = self.bot.settings
+        guild = self.bot.get_guild(settings.panel_guild_id) if settings.panel_guild_id else None
+        if guild is None:
+            return None
+        candidates = {m.discord_user_id: guild.get_member(m.discord_user_id) for m in members}
+        for role_id in patreon_members.tier_roles(settings):
+            role = guild.get_role(role_id)
+            for holder in getattr(role, "members", ()):
+                candidates[holder.id] = holder
+        diffs = patreon_members.role_diffs(
+            members,
+            [m for m in candidates.values() if m is not None],
+            settings,
+            skip_role_ids=settings.dev_jar_tester_role_ids,
+        )
+        if diffs != getattr(self, "_last_diffs", None):
+            self._last_diffs = diffs
+            lines = "\n".join(diff.line() for diff in diffs[:SHADOW_LOG_LINES])
+            more = f"\n…and {len(diffs) - SHADOW_LOG_LINES} more" if len(diffs) > SHADOW_LOG_LINES else ""
+            await panel_logs.record("patreon", f"Shadow role check: {len(diffs)} differences", lines + more)
+        return diffs
 
     @sync_members.before_loop
     async def _before_sync_members(self) -> None:

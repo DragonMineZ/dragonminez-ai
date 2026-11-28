@@ -9,12 +9,15 @@ from urllib.parse import parse_qs, unquote, urljoin, urlparse
 import discord
 from discord.ext import commands, tasks
 
+from bulmaai.services import panel_logs, patreon_members
 from bulmaai.services.http import request
+from bulmaai.services.patreon_access import PatreonCreatorClient
 from bulmaai.services.patreon_state import (
     get_patreon_campaign_state,
     upsert_patreon_campaign_state,
 )
-from bulmaai.ui.patreon_views import welcome_buttons
+from bulmaai.ui.patreon_welcome import role_lost_card, welcome_card
+from bulmaai.utils.i18n import user_language
 from bulmaai.utils.lifecycle import ReloadableCog
 from bulmaai.ui.v2 import card, head, trim
 
@@ -36,39 +39,7 @@ PATREON_WELCOME_CHANNEL_TITLE = "A new Patreon has joined!"
 PATREON_WELCOME_CHANNEL_DESCRIPTION = (
     "{member} just received {role}. Welcome, and thank you for supporting DragonMineZ!"
 )
-PATREON_WELCOME_CHANNEL_ROLE_LABEL = "Role"
 PATREON_WELCOME_CHANNEL_FOOTER = "DragonMineZ"
-
-PATREON_WELCOME_DM_TITLE = "Welcome to DragonMineZ - Patreon"
-PATREON_WELCOME_DM_DESCRIPTION = (
-    "Hi {member_name}, thanks for joining the DragonMineZ Patreon! "
-    "You now have {role} ({role_name}) in the server, we're glad to have you here! "
-    "Here is the fastest way to get into the betas/alphas:"
-)
-PATREON_WELCOME_DM_STEPS = (
-    (
-        "1. Verify your access",
-        "Click **Verify & Get Beta Access** below and enter your Minecraft username "
-        "(or run `/patreon beta-access username:<your Minecraft username>` in the server). "
-        "You will be asked to authorize with Patreon once.",
-    ),
-    (
-        "2. Get whitelisted",
-        "Contributor and Benefactor perks are approved automatically - you will get a "
-        "confirmation as soon as your username is on the beta whitelist.",
-    ),
-    (
-        "3. Download and play",
-        "Beta/alpha releases and the latest dev builds are posted in the downloads channel. "
-        "Press **Get download link** under any release to grab your copy. "
-        "Heads up: download links are one-time per user per build.",
-    ),
-)
-PATREON_WELCOME_DM_NOTE = (
-    "Note: the Supporter perk does NOT include alpha/beta access. To play the beta you need "
-    "at least the Contributor perk (USD $9.99). Your support is invaluable, thank you again!"
-)
-PATREON_WELCOME_DM_FOOTER = "DragonMineZ Patreon"
 
 
 def _parse_published_at(value: str | None) -> datetime | None:
@@ -226,35 +197,25 @@ def _build_channel_welcome_card(*, member: discord.Member, role: discord.Role) -
     )
 
 
-def _build_dm_welcome_card(
-    *,
-    member: discord.Member,
-    role: discord.Role,
-    buttons: list[discord.ui.Button] | None = None,
-    mention: bool = False,
-) -> discord.ui.DesignerView:
-    def render(template: str) -> str:
-        return _render_welcome_text(template, member=member, role=role)
-
-    steps = "\n".join(f"**{name}**\n{render(value)}" for name, value in PATREON_WELCOME_DM_STEPS)
-    footer = render(PATREON_WELCOME_DM_FOOTER)
-    return card(
-        f"<@{member.id}>" if mention else None,
-        head(f"## {render(PATREON_WELCOME_DM_TITLE)}\n{render(PATREON_WELCOME_DM_DESCRIPTION)}", member.display_avatar.url),
-        discord.ui.Separator(),
-        steps,
-        render(PATREON_WELCOME_DM_NOTE),
-        f"-# {footer}" if footer else None,
-        color=PATREON_COLOUR,
-        buttons=buttons,
-    )
-
-
-def _downloads_channel_url(member: discord.Member, channel_id: int | None) -> str | None:
-    guild_id = getattr(getattr(member, "guild", None), "id", None)
-    if guild_id is None or channel_id is None:
+def classify_tier_change(before_roles, after_roles, settings) -> tuple[str, str | None, str | None] | None:
+    """(kind, old tier, new tier) for a tier role change: new / upgrade / downgrade / removed; None when the tier
+    didn't change."""
+    old = patreon_members.role_tier(before_roles, settings)
+    new = patreon_members.role_tier(after_roles, settings)
+    if old == new:
         return None
-    return f"https://discord.com/channels/{guild_id}/{channel_id}"
+    if new is None:
+        return "removed", old, None
+    if old is None:
+        return "new", None, new
+    order = patreon_members.TIER_ORDER
+    return ("upgrade" if order.index(new) > order.index(old) else "downgrade"), old, new
+
+
+def _tier_role(roles, tier: str | None, settings):
+    """The member's role for this tier, if they hold it."""
+    ids = {role_id for role_id, key in patreon_members.tier_roles(settings).items() if key == tier}
+    return next((role for role in roles if getattr(role, "id", None) in ids), None)
 
 
 class PatreonAnnouncementsCog(ReloadableCog):
@@ -287,8 +248,7 @@ class PatreonAnnouncementsCog(ReloadableCog):
         role_ids = tuple(sorted(role.id for role in roles))
         self._recent_welcome_events[(member_id, role_ids)] = monotonic()
 
-    async def _resolve_patreon_welcome_channel(self) -> discord.abc.Messageable | None:
-        channel_id = self.bot.settings.patreon_welcome_channel_id
+    async def _resolve_channel(self, channel_id: int | None) -> discord.abc.Messageable | None:
         if channel_id is None:
             return None
 
@@ -297,7 +257,7 @@ class PatreonAnnouncementsCog(ReloadableCog):
             try:
                 channel = await self.bot.fetch_channel(channel_id)
             except Exception:
-                logger.exception("Failed to fetch Patreon welcome channel %s", channel_id)
+                logger.exception("Failed to fetch Patreon channel %s", channel_id)
                 return None
 
         return channel if hasattr(channel, "send") else None
@@ -335,24 +295,28 @@ class PatreonAnnouncementsCog(ReloadableCog):
 
         return None
 
-    async def _send_patreon_welcome(self, member: discord.Member, role: discord.Role) -> None:
-        welcome_channel = await self._resolve_patreon_welcome_channel()
-        if welcome_channel is not None:
-            await welcome_channel.send(
-                view=_build_channel_welcome_card(member=member, role=role),
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
+    async def _send_patreon_welcome(self, member: discord.Member, role: discord.Role, *, tier: str, kind: str) -> None:
+        settings = self.bot.settings
+        if kind in ("new", "upgrade"):
+            welcome_channel = await self._resolve_channel(settings.patreon_welcome_channel_id)
+            if welcome_channel is not None:
+                await welcome_channel.send(
+                    view=_build_channel_welcome_card(member=member, role=role),
+                    allowed_mentions=discord.AllowedMentions.none(),
+                )
+
+        language = user_language(member, settings, client=self.bot)
+        fallback_id = settings.patreon_onboarding_fallback_channel_id
 
         def onboarding(*, mention: bool = False) -> discord.ui.DesignerView:
-            return _build_dm_welcome_card(
+            return welcome_card(
                 member=member,
                 role=role,
-                buttons=welcome_buttons(
-                    downloads_channel_url=_downloads_channel_url(
-                        member,
-                        self.bot.settings.dev_jar_download_channel_id,
-                    ),
-                ),
+                tier=tier,
+                kind=kind,
+                language=language,
+                chat_channel_id=fallback_id,
+                downloads_channel_id=settings.dev_jar_download_channel_id,
                 mention=mention,
             )
 
@@ -363,16 +327,57 @@ class PatreonAnnouncementsCog(ReloadableCog):
             logger.info("Could not DM Patreon welcome message to user %s", member.id)
         except Exception:
             logger.exception("Failed to DM Patreon welcome message to user %s", member.id)
-        if welcome_channel is None:
+        fallback = await self._resolve_channel(fallback_id)
+        if fallback is None:
             return
         try:
-            # DMs closed: the onboarding goes in the welcome channel instead, pinging only this member.
-            await welcome_channel.send(
+            # DMs closed: the guide goes in the patron chat instead, pinging only this member.
+            await fallback.send(
                 view=onboarding(mention=True),
                 allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),
             )
         except Exception:
             logger.exception("Failed to post Patreon onboarding fallback for user %s", member.id)
+
+    async def _check_lost_role(self, member: discord.Member, role: discord.Role, tier: str | None) -> None:
+        """The Patreon bot took the last tier role. If Patreon itself still says active and paid, it's their sync
+        glitch: DM the member the fix and note it for staff. Never gives the role back (no role changes before our bot
+        manages them)."""
+        settings = self.bot.settings
+        member_row = await patreon_members.lookup(member.id, settings)
+        if member_row is None:
+            return
+        if patreon_members.is_test_user(member.id, settings):
+            status, charge, tiers = member_row.patron_status, member_row.last_charge_status, member_row.tier_ids
+        else:
+            if not settings.PATREON_CREATOR_TOKEN:
+                return
+            client = PatreonCreatorClient(creator_token=settings.PATREON_CREATOR_TOKEN, campaign_id=settings.PATREON_CAMPAIGN_ID)
+            try:
+                details = await client.fetch_member_details(member_row.member_id)
+            except Exception as exc:
+                logger.info("Patreon live check failed after role loss for %s: %s", member.id, exc)
+                return
+            status, charge, tiers = details.patron_status, details.last_charge_status, details.tier_ids
+        if not tiers or not patreon_members.pays(status, charge):
+            return  # a real lapse; the whitelist flow handles it
+        language = user_language(member, settings, client=self.bot)
+        delivered = True
+        try:
+            await member.send(
+                view=role_lost_card(role=role, tier=tier or "", language=language),
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception as exc:
+            delivered = False
+            logger.info("Could not DM role-loss notice to %s: %s", member.id, exc)
+        await panel_logs.record(
+            "patreon",
+            f"Patreon removed {role.name} from a paying patron",
+            f"<@{member.id}> lost {role.name}; Patreon says {status}, last charge {charge}. "
+            f"{'DMed the fix' if delivered else 'DMs closed'}.",
+            user_id=member.id,
+        )
 
     def _start_polling_if_configured(self) -> None:
         if self.poll_patreon.is_running():
@@ -398,24 +403,24 @@ class PatreonAnnouncementsCog(ReloadableCog):
     async def on_member_update(self, before: discord.Member, after: discord.Member) -> None:
         if after.bot or before.roles == after.roles:
             return
-
-        added_roles = [
-            role
-            for role in after.roles
-            if role not in before.roles and role != after.guild.default_role
-        ]
-        if not added_roles:
+        settings = self.bot.settings
+        change = classify_tier_change(before.roles, after.roles, settings)
+        if change is None:
             return
-        if self._is_recent_welcome_event(after.id, added_roles):
+        kind, old, new = change
+        changed_roles = [role for role in (*before.roles, *after.roles) if (role in before.roles) != (role in after.roles)]
+        if self._is_recent_welcome_event(after.id, changed_roles):
             return
 
         audit_entry = await self._find_patreon_role_update(after)
         if audit_entry is None:
-            return
+            return  # only the Patreon bot's changes; staff edits stay quiet
 
-        self._mark_recent_welcome_event(after.id, added_roles)
-        primary_role = max(added_roles, key=lambda role: (role.position, role.id))
-        await self._send_patreon_welcome(after, primary_role)
+        self._mark_recent_welcome_event(after.id, changed_roles)
+        if kind == "removed":
+            await self._check_lost_role(after, _tier_role(before.roles, old, settings), old)
+            return
+        await self._send_patreon_welcome(after, _tier_role(after.roles, new, settings), tier=new, kind=kind)
 
     async def on_shutdown(self) -> None:
         self.poll_patreon.cancel()

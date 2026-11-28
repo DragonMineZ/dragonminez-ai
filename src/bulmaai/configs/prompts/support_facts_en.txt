@@ -11,7 +11,7 @@ Common fixes:
 - Switching Combat Fly and Search Fly: Alt + F.
 
 Patreon and beta access (patreon.com/DragonMineZ):
-- Patron tiers with beta access: Contributor (can gift 1 beta slot) and Benefactor (can gift 2).
+- Patron tiers with beta access: Contributor and Benefactor (each can gift 1 beta slot).
 - Getting the Discord patron role: Patreon → Settings → Connected Apps → connect Discord. Patreon syncs the role within a few minutes, and the pledge must be active at an eligible tier.
 - Beta whitelist: `/patreon beta-access username:<Minecraft username>` in the DragonMineZ server (needs the patron role). `/patreon link` only links the Patreon account to the bot.
 - Every Patreon command starts with `/patreon`: `beta-access`, `link`, `gift`, `edit-gift`. Older names you may see in past tickets (`/beta`, `/whitelist`, `/patreon whitelist`...) no longer exist; never mention them.

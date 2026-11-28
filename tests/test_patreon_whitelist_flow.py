@@ -249,7 +249,7 @@ class PatreonWhitelistFlowTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch("bulmaai.cogs.patreon_whitelist_flow.discord.Member", SimpleNamespace),
             patch("bulmaai.cogs.patreon_whitelist_flow.get_patreon_link", AsyncMock(return_value=SimpleNamespace(entitlement_active=True))),
-            patch("bulmaai.cogs.patreon_whitelist_flow.count_active_gifts_for_owner", AsyncMock(return_value=1)),
+            patch("bulmaai.cogs.patreon_whitelist_flow.count_active_gifts_for_owner", AsyncMock(return_value=0)),
             patch("bulmaai.cogs.patreon_whitelist_flow.upsert_whitelist_grant", AsyncMock()) as upsert_grant,
         ):
             await cog._handle_gift_beta_command(ctx, author, "ThirdMC")  # gifting yourself a second time

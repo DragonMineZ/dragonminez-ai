@@ -32,7 +32,7 @@ TEXT = table({
         "perks_supporter": "• The {role} role and the patron channels\n"
         "• Beta/alpha access isn't included: it starts at **Contributor**",
         "perks_contributor": "• Beta/alpha builds and the latest dev builds\n• Beta access for 1 friend",
-        "perks_benefactor": "• Beta/alpha builds and the latest dev builds\n• Beta access for 2 friends\n"
+        "perks_benefactor": "• Beta/alpha builds and the latest dev builds\n• Beta access for 1 friend\n"
         "• 3 one-time perks made for you: a custom outfit, a hairstyle and an NPC skin",
         "downgrade_supporter": "Beta access isn't part of Supporter, so your beta whitelist and the friends you "
         "gifted it to are removed. Perks you already claimed stay yours.",
@@ -45,8 +45,7 @@ TEXT = table({
         "your username is whitelisted automatically.",
         "step_download": "**Download:** builds are posted in {downloads}. Press **Get download link** under one; "
         "each link works once per build.",
-        "step_gift": "**Gift a friend:** `/patreon gift username:<their Minecraft username> recipient:@friend`. "
-        "Leave `recipient` empty to use the slot for a second Minecraft name of your own.",
+        "step_gift": "**Gift a friend:** `/patreon gift username:<their Minecraft username> recipient:@friend`.",
         "step_perks": "**Claim your perks:** open a ticket, pick **Patreon & Beta Access**, then **🎨 Claim a perk**. "
         "Each perk is claimed once and stays yours.",
         "step_help": "**Need help?** Open a ticket and pick **Patreon & Beta Access**.",
@@ -73,26 +72,27 @@ TEXT = table({
         "head_downgrade": "## Ahora eres {tier}, {name}",
         "intro_new": "¡Gracias por apoyar a DragonMineZ! Ya tienes el rol {role} en nuestro Discord.",
         "intro_upgrade": "¡Gracias por subir de nivel! Tu rol ahora es {role}.",
-        "intro_downgrade": "¡Gracias por seguir con nosotros! Tu rol ahora es {role}.",
+        "intro_downgrade": "¡Gracias por seguir apoyándonos! Tu rol ahora es {role}.",
         "gets": "**Lo que incluye {tier}**",
         "perks_supporter": "• El rol {role} y los canales de patrons\n"
         "• No incluye acceso a las betas/alphas: empieza en **Contributor**",
-        "perks_contributor": "• Las betas/alphas y las últimas builds de desarrollo\n• Acceso beta para 1 amigo",
-        "perks_benefactor": "• Las betas/alphas y las últimas builds de desarrollo\n• Acceso beta para 2 amigos\n"
+        "perks_contributor": "• Las betas/alphas y las últimas builds de desarrollo\n"
+        "• Acceso beta para regalarle a 1 persona",
+        "perks_benefactor": "• Las betas/alphas y las últimas builds de desarrollo\n"
+        "• Acceso beta para regalarle a 1 persona\n"
         "• 3 recompensas únicas hechas para ti: un atuendo, un peinado y una skin de NPC",
         "downgrade_supporter": "Supporter no incluye el acceso beta, así que se quitan tu lugar en la whitelist beta "
-        "y los amigos a los que se lo regalaste. Las recompensas que ya pediste siguen siendo tuyas.",
+        "y el acceso que regalaste. Las recompensas que ya pediste siguen siendo tuyas.",
         "downgrade_other": "Las recompensas que ya pediste siguen siendo tuyas.",
         "steps": "**Primeros pasos en Discord**",
-        "step_chat": "Saluda a los demás patrons en {chat}.",
+        "step_chat": "Saluda al resto de la comunidad de patrons en {chat}.",
         "step_upgrade": "¿Quieres las betas? Sube a **Contributor** en Patreon cuando quieras.",
         "step_verify": "**Obtén el acceso beta:** presiona **{verify}** abajo, o usa "
         "`/patreon beta-access username:<tu usuario de Minecraft>` en el servidor. Inicias sesión con Patreon una "
         "sola vez y tu usuario entra a la whitelist automáticamente.",
         "step_download": "**Descarga:** las builds se publican en {downloads}. Presiona **Get download link** debajo "
         "de una; cada enlace funciona una vez por build.",
-        "step_gift": "**Regálale el acceso a un amigo:** `/patreon gift username:<su usuario de Minecraft> "
-        "recipient:@amigo`. Deja `recipient` vacío para usarlo en un segundo nombre de Minecraft tuyo.",
+        "step_gift": "**Regala el acceso beta:** `/patreon gift username:<su usuario de Minecraft> recipient:@persona`.",
         "step_perks": "**Pide tus recompensas:** abre un ticket, elige **Patreon & Beta Access** y luego **🎨 Claim a "
         "perk**. Cada recompensa se pide una vez y es tuya para siempre.",
         "step_help": "**¿Necesitas ayuda?** Abre un ticket y elige **Patreon & Beta Access**.",
@@ -124,7 +124,7 @@ TEXT = table({
         "perks_supporter": "• O cargo {role} e os canais de patrons\n"
         "• O acesso às betas/alphas não está incluído: ele começa no **Contributor**",
         "perks_contributor": "• As betas/alphas e as últimas builds de desenvolvimento\n• Acesso beta para 1 amigo",
-        "perks_benefactor": "• As betas/alphas e as últimas builds de desenvolvimento\n• Acesso beta para 2 amigos\n"
+        "perks_benefactor": "• As betas/alphas e as últimas builds de desenvolvimento\n• Acesso beta para 1 amigo\n"
         "• 3 recompensas únicas feitas para você: uma roupa, um penteado e uma skin de NPC",
         "downgrade_supporter": "O Supporter não inclui o acesso beta, então seu lugar na whitelist beta e os amigos "
         "que você presenteou são removidos. As recompensas que você já pediu continuam suas.",
@@ -137,8 +137,7 @@ TEXT = table({
         "e seu usuário vai para a whitelist automaticamente.",
         "step_download": "**Download:** as builds são postadas em {downloads}. Aperte **Get download link** embaixo "
         "de uma; cada link funciona uma vez por build.",
-        "step_gift": "**Presenteie um amigo:** `/patreon gift username:<usuário do Minecraft dele> recipient:@amigo`. "
-        "Deixe `recipient` vazio para usar a vaga em um segundo nome de Minecraft seu.",
+        "step_gift": "**Presenteie um amigo:** `/patreon gift username:<usuário do Minecraft dele> recipient:@amigo`.",
         "step_perks": "**Pegue suas recompensas:** abra um ticket, escolha **Patreon & Beta Access** e depois "
         "**🎨 Claim a perk**. Cada recompensa é pedida uma vez e fica sua.",
         "step_help": "**Precisa de ajuda?** Abra um ticket e escolha **Patreon & Beta Access**.",

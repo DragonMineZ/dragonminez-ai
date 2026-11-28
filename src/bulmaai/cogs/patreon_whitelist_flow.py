@@ -118,11 +118,7 @@ def _gift_limit_for_member(
     member: discord.Member, *, contributor_role_id: int | None, benefactor_role_id: int | None
 ) -> int:
     role_ids = {role.id for role in getattr(member, "roles", [])}
-    if benefactor_role_id in role_ids:
-        return 2
-    if contributor_role_id in role_ids:
-        return 1
-    return 0
+    return 1 if role_ids & {contributor_role_id, benefactor_role_id} else 0  # one gift per patron (Bruno, 2026-11-28)
 
 
 def _is_active_link(link: PatreonLink, settings) -> bool:

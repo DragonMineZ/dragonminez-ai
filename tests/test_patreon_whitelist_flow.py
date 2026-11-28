@@ -226,6 +226,37 @@ class PatreonWhitelistFlowTests(unittest.IsolatedAsyncioTestCase):
         )
         self.mojang_lookup = mojang_patcher.start()
         self.addCleanup(mojang_patcher.stop)
+        grants_patcher = patch(
+            "bulmaai.cogs.patreon_whitelist_flow.list_active_grants_for_owner", AsyncMock(return_value=[])
+        )
+        self.owner_grants = grants_patcher.start()
+        self.addCleanup(grants_patcher.stop)
+
+    async def test_second_gift_to_the_same_person_is_refused(self) -> None:
+        author = SimpleNamespace(
+            id=456, name="Requester", mention="<@456>", bot=False, roles=[SimpleNamespace(id=1287877305259130900)]
+        )
+        cog = PatreonWhitelistFlowCog.__new__(PatreonWhitelistFlowCog)
+        cog.bot = SimpleNamespace(settings=self._settings(), get_channel=lambda channel_id: FakeChannel())
+        cog.gh = FakeGitHub()
+        ctx = FakeCommandContext(author=author, channel=FakeChannel())
+        self.owner_grants.return_value = [
+            PatreonGrant(
+                owner_discord_user_id=456, beneficiary_discord_user_id=456, beneficiary_discord_username="Requester",
+                minecraft_username="SecondMC", kind=PatreonGrantKind.GIFT, active=True, source_pr_url=None,
+            )
+        ]
+        with (
+            patch("bulmaai.cogs.patreon_whitelist_flow.discord.Member", SimpleNamespace),
+            patch("bulmaai.cogs.patreon_whitelist_flow.get_patreon_link", AsyncMock(return_value=SimpleNamespace(entitlement_active=True))),
+            patch("bulmaai.cogs.patreon_whitelist_flow.count_active_gifts_for_owner", AsyncMock(return_value=1)),
+            patch("bulmaai.cogs.patreon_whitelist_flow.upsert_whitelist_grant", AsyncMock()) as upsert_grant,
+        ):
+            await cog._handle_gift_beta_command(ctx, author, "ThirdMC")  # gifting yourself a second time
+
+        upsert_grant.assert_not_awaited()
+        self.assertEqual(cog.gh.put_calls, [])
+        self.assertIn("/patreon edit-gift", ctx.followup.sent[-1][0][0])
 
     def _settings(self):
         return SimpleNamespace(

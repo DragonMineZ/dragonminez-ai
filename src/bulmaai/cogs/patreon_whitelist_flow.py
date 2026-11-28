@@ -244,6 +244,8 @@ TEXT = table({
         "need_role_gift": "Your Patreon account is linked, but you need the DragonMineZ Patreon access role "
         "in this server before gifting beta access.",
         "gift_limit": "You have already used your active Patreon gift limit ({limit}).",
+        "gift_exists": "{recipient} already has one of your gifts. Use `/patreon edit-gift` to change its Minecraft "
+        "username instead.",
         "gift_failed": "I could not submit the gift request. Please ask staff to check the bot logs.",
         "gift_approved": "Gift approved automatically: {recipient} as `{nickname}`.",
         "join_first": "Join the DragonMineZ Discord server first, then press the button again.",
@@ -296,6 +298,8 @@ TEXT = table({
         "need_role_gift": "Tu cuenta de Patreon está vinculada, pero necesitas el rol de acceso de Patreon de "
         "DragonMineZ en este servidor para regalar acceso beta.",
         "gift_limit": "Ya usaste tu límite de regalos de Patreon activos ({limit}).",
+        "gift_exists": "{recipient} ya tiene uno de tus regalos. Usa `/patreon edit-gift` para cambiar su nombre de "
+        "Minecraft.",
         "gift_failed": "No pude enviar el regalo. Pídele al staff que revise los logs del bot.",
         "gift_approved": "Regalo aprobado automáticamente: {recipient} como `{nickname}`.",
         "join_first": "Primero únete al servidor de Discord de DragonMineZ y luego vuelve a presionar el botón.",
@@ -347,6 +351,8 @@ TEXT = table({
         "need_role_gift": "Sua conta do Patreon está vinculada, mas você precisa do cargo de acesso do Patreon do "
         "DragonMineZ neste servidor para presentear acesso beta.",
         "gift_limit": "Você já usou seu limite de presentes do Patreon ativos ({limit}).",
+        "gift_exists": "{recipient} já tem um dos seus presentes. Use `/patreon edit-gift` para mudar o nome de "
+        "Minecraft dele.",
         "gift_failed": "Não consegui enviar o presente. Peça à staff para verificar os logs do bot.",
         "gift_approved": "Presente aprovado automaticamente: {recipient} como `{nickname}`.",
         "join_first": "Entre primeiro no servidor do Discord do DragonMineZ e depois aperte o botão de novo.",
@@ -359,7 +365,7 @@ DESC = table({
         "beta-access.username": "Your Minecraft username",
         "link": "Link your Patreon account",
         "gift": "Gift your Patreon beta access to another Discord member's Minecraft username",
-        "gift.recipient": "Discord member receiving beta access",
+        "gift.recipient": "Discord member receiving beta access (leave empty for a second name of your own)",
         "gift.username": "Recipient Minecraft username",
         "edit-gift": "Reassign a Patreon beta gift to another member and/or change the Minecraft username",
         "edit-gift.recipient": "The Discord member you currently have a gift for",
@@ -374,7 +380,7 @@ DESC = table({
         "beta-access.username": "Tu nombre de Minecraft",
         "link": "Vincula tu cuenta de Patreon",
         "gift": "Regala tu acceso beta de Patreon al nombre de Minecraft de otro miembro de Discord",
-        "gift.recipient": "Miembro de Discord que recibe el acceso beta",
+        "gift.recipient": "Miembro de Discord que recibe el acceso beta (vacío para un segundo nombre tuyo)",
         "gift.username": "Nombre de Minecraft de quien lo recibe",
         "edit-gift": "Pasa un regalo beta de Patreon a otro miembro y/o cambia el nombre de Minecraft",
         "edit-gift.recipient": "El miembro de Discord que tiene tu regalo ahora",
@@ -389,7 +395,7 @@ DESC = table({
         "beta-access.username": "Seu nome de Minecraft",
         "link": "Vincule sua conta do Patreon",
         "gift": "Presenteie seu acesso beta do Patreon ao nome de Minecraft de outro membro do Discord",
-        "gift.recipient": "Membro do Discord que recebe o acesso beta",
+        "gift.recipient": "Membro do Discord que recebe o acesso beta (vazio para um segundo nome seu)",
         "gift.username": "Nome de Minecraft de quem recebe",
         "edit-gift": "Passe um presente beta do Patreon para outro membro e/ou mude o nome de Minecraft",
         "edit-gift.recipient": "O membro do Discord que está com seu presente agora",
@@ -501,15 +507,15 @@ class PatreonWhitelistFlowCog(ReloadableCog):
         await self._handle_link_patreon_command(ctx)
 
     @patreon.command(name="gift", **described(DESC, "gift"))
-    @discord.option("recipient", **described(DESC, "gift.recipient"), required=True)
     @discord.option("username", **described(DESC, "gift.username"), required=True)
+    @discord.option("recipient", discord.Member, **described(DESC, "gift.recipient"), required=False, default=None)
     async def gift_beta(
         self,
         ctx: discord.ApplicationContext,
-        recipient: discord.Member,
         username: str,
+        recipient: discord.Member | None = None,
     ) -> None:
-        await self._handle_gift_beta_command(ctx, recipient, username)
+        await self._handle_gift_beta_command(ctx, recipient or ctx.author, username)
 
     @patreon.command(name="edit-gift", **described(DESC, "edit-gift"))
     @discord.option("recipient", **described(DESC, "edit-gift.recipient"), required=True)
@@ -1436,6 +1442,13 @@ class PatreonWhitelistFlowCog(ReloadableCog):
             used_gifts = await count_active_gifts_for_owner(ctx.author.id)
             if used_gifts >= gift_limit:
                 await ctx.followup.send(t(TEXT, "gift_limit", language, limit=gift_limit), ephemeral=True)
+                return
+            # One gift per person: a second one would overwrite the first row and orphan its name on the whitelist.
+            if any(
+                grant.active and grant.kind == PatreonGrantKind.GIFT and grant.beneficiary_discord_user_id == recipient.id
+                for grant in await list_active_grants_for_owner(ctx.author.id)
+            ):
+                await ctx.followup.send(t(TEXT, "gift_exists", language, recipient=recipient.mention), ephemeral=True)
                 return
 
             mojang_ok = await self._check_mojang_username(nickname)

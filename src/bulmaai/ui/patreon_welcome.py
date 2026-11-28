@@ -45,7 +45,8 @@ TEXT = table({
         "your username is whitelisted automatically.",
         "step_download": "**Download:** builds are posted in {downloads}. Press **Get download link** under one; "
         "each link works once per build.",
-        "step_gift": "**Gift a friend:** `/patreon gift recipient:@friend username:<their Minecraft username>`.",
+        "step_gift": "**Gift a friend:** `/patreon gift username:<their Minecraft username> recipient:@friend`. "
+        "Leave `recipient` empty to use the slot for a second Minecraft name of your own.",
         "step_perks": "**Claim your perks:** open a ticket, pick **Patreon & Beta Access**, then **🎨 Claim a perk**. "
         "Each perk is claimed once and stays yours.",
         "step_help": "**Need help?** Open a ticket and pick **Patreon & Beta Access**.",
@@ -90,8 +91,8 @@ TEXT = table({
         "sola vez y tu usuario entra a la whitelist automáticamente.",
         "step_download": "**Descarga:** las builds se publican en {downloads}. Presiona **Get download link** debajo "
         "de una; cada enlace funciona una vez por build.",
-        "step_gift": "**Regálale el acceso a un amigo:** `/patreon gift recipient:@amigo username:<su usuario de "
-        "Minecraft>`.",
+        "step_gift": "**Regálale el acceso a un amigo:** `/patreon gift username:<su usuario de Minecraft> "
+        "recipient:@amigo`. Deja `recipient` vacío para usarlo en un segundo nombre de Minecraft tuyo.",
         "step_perks": "**Pide tus recompensas:** abre un ticket, elige **Patreon & Beta Access** y luego **🎨 Claim a "
         "perk**. Cada recompensa se pide una vez y es tuya para siempre.",
         "step_help": "**¿Necesitas ayuda?** Abre un ticket y elige **Patreon & Beta Access**.",
@@ -136,7 +137,8 @@ TEXT = table({
         "e seu usuário vai para a whitelist automaticamente.",
         "step_download": "**Download:** as builds são postadas em {downloads}. Aperte **Get download link** embaixo "
         "de uma; cada link funciona uma vez por build.",
-        "step_gift": "**Presenteie um amigo:** `/patreon gift recipient:@amigo username:<usuário do Minecraft dele>`.",
+        "step_gift": "**Presenteie um amigo:** `/patreon gift username:<usuário do Minecraft dele> recipient:@amigo`. "
+        "Deixe `recipient` vazio para usar a vaga em um segundo nome de Minecraft seu.",
         "step_perks": "**Pegue suas recompensas:** abra um ticket, escolha **Patreon & Beta Access** e depois "
         "**🎨 Claim a perk**. Cada recompensa é pedida uma vez e fica sua.",
         "step_help": "**Precisa de ajuda?** Abra um ticket e escolha **Patreon & Beta Access**.",

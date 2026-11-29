@@ -173,12 +173,55 @@
       grantsCard);
   }
 
+  // ---- Role shadow check --------------------------------------------------------------------------
+
+  const DIFF_LABELS = {
+    missing_role: "Entitled, no role",
+    not_connected: "Has role, no Patreon link",
+    not_entitled: "Has role, not entitled",
+    not_in_server: "Entitled, not in server",
+  };
+
+  function roleDiffCard(data) {
+    const card = h("div", { class: "card stack" }, h("h2", {}, t("Patron role shadow check")),
+      h("p", { class: "muted small" }, t("Read-only: compares who Patreon entitles with who holds the patron role. Nothing is changed.")));
+    const latest = data.latest;
+    if (!latest) {
+      card.append(h("p", { class: "muted" }, t("No snapshot yet.")));
+      return card;
+    }
+    const c = latest.counts;
+    card.append(
+      h("p", { class: "muted small" }, `${t("Last sync")}: `, time(latest.created_at)),
+      h("div", { class: "grid" },
+        ...Object.keys(DIFF_LABELS).map((k) => stat(t(DIFF_LABELS[k]), String(c[k] ?? 0))),
+        stat(t("Testers skipped"), String(c.skipped_testers ?? 0))));
+    const statuses = Object.entries(c.not_entitled_by_status || {}).map(([k, v]) => `${k}: ${v}`).join(", ");
+    if (statuses) card.append(h("p", { class: "muted small" }, `${t("Not entitled by status")}: ${statuses}`));
+    for (const k of Object.keys(DIFF_LABELS)) {
+      const ids = latest.samples[k] || [];
+      if (!ids.length) continue;
+      const shown = c[k] > ids.length ? ` (${ids.length}/${c[k]})` : "";
+      card.append(h("h3", {}, t(DIFF_LABELS[k]) + shown),
+        h("div", { class: "row" }, ids.map((u) => (typeof u === "string" ? h("span", { class: "mono" }, u) : user(u)))));
+    }
+    if (data.history.length > 1) {
+      card.append(table([
+        { label: t("Snapshot"), render: (r) => time(r.created_at) },
+        ...Object.keys(DIFF_LABELS).map((k) => ({ label: t(DIFF_LABELS[k]), render: (r) => String(r.counts[k] ?? 0) })),
+      ], data.history.slice().reverse(), { empty: "" }));
+    }
+    return card;
+  }
+
   // ---- List view -------------------------------------------------------------------------------
 
   async function renderList(view) {
     const grantsCard = h("div", { class: "card" });
     const linksCard = h("div", { class: "card" });
-    view.append(h("h1", {}, t("Patreon & beta whitelist")), grantsCard, linksCard);
+    const diffCard = h("div", { class: "card" });
+    view.append(h("h1", {}, t("Patreon & beta whitelist")), diffCard, grantsCard, linksCard);
+    api("/api/patreon/role-diffs").then((data) => diffCard.replaceWith(roleDiffCard(data)), () => diffCard.remove());
     const loadGrants = searchableList(grantsCard, {
       title: t("Whitelist grants"),
       placeholder: t("Minecraft name, Discord name or user ID…"),
@@ -206,6 +249,17 @@
   }
 
   i18n({
+    "Patron role shadow check": "Revisión sombra del rol de patrocinador",
+    "Read-only: compares who Patreon entitles with who holds the patron role. Nothing is changed.": "Solo lectura: compara quién tiene derecho en Patreon con quién tiene el rol. No se cambia nada.",
+    "No snapshot yet.": "Aún no hay registro.",
+    "Last sync": "Última sincronización",
+    "Testers skipped": "Testers omitidos",
+    "Not entitled by status": "Sin derecho por estado",
+    "Snapshot": "Registro",
+    "Entitled, no role": "Con derecho, sin rol",
+    "Has role, no Patreon link": "Con rol, sin vínculo de Patreon",
+    "Has role, not entitled": "Con rol, sin derecho",
+    "Entitled, not in server": "Con derecho, fuera del servidor",
     "Search {title}": "Buscar {title}",
     "Previous": "Anterior",
     "Next": "Siguiente",

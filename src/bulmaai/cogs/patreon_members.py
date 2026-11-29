@@ -54,6 +54,10 @@ class PatreonMembersCog(ReloadableCog):
             await self.shadow_check(members)
         except Exception:
             log.exception("Patreon shadow role check failed")
+        try:
+            await self.entitlement_snapshot(members)
+        except Exception:
+            log.exception("Patreon entitlement snapshot failed")
         return len(members)
 
     async def shadow_check(self, members: list[patreon_members.PatreonMember]) -> list[patreon_members.RoleDiff] | None:
@@ -80,6 +84,24 @@ class PatreonMembersCog(ReloadableCog):
             more = f"\n…and {len(diffs) - SHADOW_LOG_LINES} more" if len(diffs) > SHADOW_LOG_LINES else ""
             await panel_logs.record("patreon", f"Shadow role check: {len(diffs)} differences", lines + more)
         return diffs
+
+    async def entitlement_snapshot(self, members: list[patreon_members.PatreonMember]) -> dict | None:
+        """Shadow mode: who Patreon entitles to the patron role vs who holds it, stored as one panel snapshot.
+        Skipped (INFO) when the guild's member cache is missing or incomplete. Changes nothing, sends nothing."""
+        settings = self.bot.settings
+        guild = self.bot.get_guild(settings.panel_guild_id) if settings.panel_guild_id else None
+        if guild is None:
+            log.info("Patreon entitlement snapshot skipped: main guild not available")
+            return None
+        diff = patreon_members.entitlement_diff(
+            members, guild, settings, skip_role_ids=settings.dev_jar_tester_role_ids
+        )
+        if diff is None:
+            log.info("Patreon entitlement snapshot skipped: guild member cache is empty or incomplete")
+            return None
+        await patreon_members.store_role_diff(diff)
+        log.info("Patreon entitlement snapshot stored: %s", diff["counts"])
+        return diff
 
     @sync_members.before_loop
     async def _before_sync_members(self) -> None:

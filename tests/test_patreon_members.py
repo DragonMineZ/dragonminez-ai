@@ -1,3 +1,4 @@
+import json
 import unittest
 from datetime import datetime, timezone
 from types import SimpleNamespace
@@ -146,6 +147,108 @@ class ShadowTests(unittest.IsolatedAsyncioTestCase):
             await cog.shadow_check([])
         record.assert_awaited_once()
         self.assertIn("1 differences", record.await_args.args[1])
+
+
+class EntitlementDiffTests(unittest.IsolatedAsyncioTestCase):
+    SETTINGS = SimpleNamespace(
+        patreon_access_role_ids=(31,), patreon_eligible_tier_ids=("t",), patreon_test_user_ids=(9,),
+        dev_jar_tester_role_ids=(50,), panel_guild_id=1,
+    )
+
+    @staticmethod
+    def patron(user_id, status="active_patron", tiers=("t",)):
+        return PatreonMember(f"m{user_id}", user_id, status, tiers, (), None, "Paid", None)
+
+    @staticmethod
+    def person(user_id, *role_ids, bot=False):
+        return SimpleNamespace(id=user_id, bot=bot, roles=[SimpleNamespace(id=r) for r in role_ids])
+
+    def guild(self, people, chunked=True):
+        return SimpleNamespace(members=people, chunked=chunked)
+
+    def diff(self, members, people, **kw):
+        return patreon_members.entitlement_diff(
+            members, self.guild(people, **kw), self.SETTINGS, skip_role_ids=self.SETTINGS.dev_jar_tester_role_ids
+        )
+
+    def test_every_category(self):
+        members = [
+            self.patron(1),                         # entitled, has role: fine
+            self.patron(2),                         # entitled, no role -> missing_role
+            self.patron(3),                         # entitled, not in server -> not_in_server
+            self.patron(4, "declined_patron"),      # has role, not entitled
+            self.patron(5, tiers=("other",)),       # has role, wrong tier -> not entitled
+        ]
+        people = [
+            self.person(1, 31), self.person(2), self.person(4, 31), self.person(5, 31),
+            self.person(6, 31),                     # has role, no synced row -> not_connected
+            self.person(7, 31, 50),                 # tester: skipped
+            self.person(9, 31),                     # test user: skipped
+            self.person(8, 31, bot=True),           # bots ignored
+        ]
+        diff = self.diff(members, people)
+        self.assertEqual(
+            diff["samples"],
+            {"missing_role": ["2"], "not_connected": ["6"], "not_entitled": ["4", "5"], "not_in_server": ["3"]},
+        )
+        counts = diff["counts"]
+        self.assertEqual(
+            (counts["missing_role"], counts["extra_role"], counts["not_connected"], counts["not_entitled"],
+             counts["not_in_server"], counts["skipped_testers"]),
+            (1, 3, 1, 2, 1, 2),
+        )
+        self.assertEqual(counts["not_entitled_by_status"], {"declined_patron": 1, "active_patron": 1})
+
+    def test_incomplete_cache_is_skipped(self):
+        self.assertIsNone(self.diff([self.patron(1)], []))
+        self.assertIsNone(self.diff([self.patron(1)], [self.person(1, 31)], chunked=False))
+
+    def test_samples_are_capped(self):
+        people = [self.person(i, 31) for i in range(1000, 1300)]
+        diff = self.diff([], people)
+        self.assertEqual(diff["counts"]["not_connected"], 300)
+        self.assertEqual(len(diff["samples"]["not_connected"]), patreon_members.SAMPLE_LIMIT)
+
+    async def test_snapshot_stores_without_touching_anything(self):
+        holder = self.person(6, 31)
+        guild = self.guild([holder])
+        bot = SimpleNamespace(settings=self.SETTINGS, get_guild=lambda _id: guild)
+        cog = PatreonMembersCog(bot)
+        with patch.object(patreon_members, "store_role_diff", AsyncMock()) as store:
+            diff = await cog.entitlement_snapshot([])
+        store.assert_awaited_once_with(diff)
+        self.assertEqual(diff["counts"]["not_connected"], 1)
+        with patch.object(patreon_members, "store_role_diff", AsyncMock()) as store:
+            bot.get_guild = lambda _id: self.guild([])
+            self.assertIsNone(await cog.entitlement_snapshot([]))
+        store.assert_not_awaited()
+
+    async def test_store_prunes_old_snapshots(self):
+        conn = SimpleNamespace(execute=AsyncMock(), transaction=MagicMock())
+        conn.transaction.return_value.__aenter__ = AsyncMock()
+        conn.transaction.return_value.__aexit__ = AsyncMock(return_value=False)
+        acquire = MagicMock()
+        acquire.__aenter__ = AsyncMock(return_value=conn)
+        acquire.__aexit__ = AsyncMock(return_value=False)
+        pool = SimpleNamespace(acquire=lambda: acquire)
+        with patch.object(patreon_members, "get_pool", AsyncMock(return_value=pool)):
+            await patreon_members.store_role_diff({"counts": {"a": 1}, "samples": {"b": ["1"]}})
+        insert, delete = conn.execute.await_args_list
+        self.assertIn("INSERT INTO patreon_role_diffs", insert.args[0])
+        self.assertEqual(json.loads(insert.args[1]), {"a": 1})
+        self.assertIn("DELETE FROM patreon_role_diffs", delete.args[0])
+        self.assertEqual(delete.args[1], patreon_members.DIFF_RETENTION_DAYS)
+
+    async def test_history_decodes_json(self):
+        now = datetime(2026, 11, 29, tzinfo=timezone.utc)
+        pool = SimpleNamespace(
+            fetchrow=AsyncMock(return_value={"created_at": now, "counts": '{"a": 1}', "samples": {"b": ["1"]}}),
+            fetch=AsyncMock(return_value=[{"created_at": now, "counts": '{"a": 1}'}]),
+        )
+        with patch.object(patreon_members, "get_pool", AsyncMock(return_value=pool)):
+            data = await patreon_members.role_diff_history(14)
+        self.assertEqual(data["latest"]["counts"], {"a": 1})
+        self.assertEqual(data["history"][0]["counts"], {"a": 1})
 
 
 class CheckCardTests(unittest.IsolatedAsyncioTestCase):  # py-cord views need a running loop

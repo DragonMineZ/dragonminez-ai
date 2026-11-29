@@ -3,6 +3,7 @@
 The Patreon bot gives roles off the same connection; this lets Bulma, staff and the ticket panel's Patreon check
 look anyone up by Discord id, linked with /patreon link or not."""
 
+import json
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -258,3 +259,93 @@ async def lookup(discord_user_id: int, settings) -> PatreonMember | None:
     if is_test_user(discord_user_id, settings):
         return _test_member(discord_user_id, settings)
     return await get_member_by_discord(discord_user_id)
+
+
+SAMPLE_LIMIT = 200
+DIFF_RETENTION_DAYS = 30
+DIFF_CATEGORIES = ("missing_role", "not_connected", "not_entitled", "not_in_server")
+
+
+def entitlement_diff(members: list[PatreonMember], guild, settings, *, skip_role_ids=()) -> dict | None:
+    """Shadow check on the patron role itself: who Patreon entitles vs who holds one of `patreon_access_role_ids`.
+    None when the guild's member cache is empty or not fully chunked (the numbers would be wrong). Changes nothing."""
+    cache = list(getattr(guild, "members", None) or ())
+    if not cache or getattr(guild, "chunked", True) is False:
+        return None
+    access_ids = {int(role_id) for role_id in settings.patreon_access_role_ids}
+    skip_roles = {int(role_id) for role_id in skip_role_ids}
+    test_ids = set(getattr(settings, "patreon_test_user_ids", ()) or ())
+    by_user: dict[int, PatreonMember] = {}
+    for member in members:
+        current = by_user.get(member.discord_user_id)
+        if current is None or (is_entitled(member, settings.patreon_eligible_tier_ids) and not is_entitled(
+                current, settings.patreon_eligible_tier_ids)):
+            by_user[member.discord_user_id] = member
+    entitled = {uid for uid, m in by_user.items() if is_entitled(m, settings.patreon_eligible_tier_ids)}
+
+    people = {person.id: person for person in cache if not getattr(person, "bot", False)}
+    holders, skipped = set(), 0
+    for uid, person in people.items():
+        if access_ids & {getattr(role, "id", None) for role in getattr(person, "roles", ())}:
+            holders.add(uid)
+    testers = {
+        uid for uid in holders
+        if uid in test_ids or skip_roles & {getattr(role, "id", None) for role in people[uid].roles}
+    }
+    skipped = len(testers)
+    holders -= testers
+    found: dict[str, list[int]] = {category: [] for category in DIFF_CATEGORIES}
+    statuses: dict[str, int] = {}
+    for uid in sorted(entitled):
+        if uid not in people:
+            found["not_in_server"].append(uid)
+        elif uid not in holders and uid not in testers:
+            found["missing_role"].append(uid)
+    for uid in sorted(holders):
+        if uid in entitled:
+            continue
+        row = by_user.get(uid)
+        if row is None:
+            found["not_connected"].append(uid)
+        else:
+            found["not_entitled"].append(uid)
+            key = row.patron_status or "none"
+            statuses[key] = statuses.get(key, 0) + 1
+    counts = {category: len(ids) for category, ids in found.items()}
+    counts.update(
+        extra_role=counts["not_connected"] + counts["not_entitled"], skipped_testers=skipped,
+        entitled=len(entitled), role_holders=len(holders) + skipped, not_entitled_by_status=statuses,
+    )
+    return {"counts": counts, "samples": {c: [str(uid) for uid in ids[:SAMPLE_LIMIT]] for c, ids in found.items()}}
+
+
+async def store_role_diff(diff: dict) -> None:
+    """One snapshot per sync; snapshots older than DIFF_RETENTION_DAYS go away on insert."""
+    pool = await get_pool()
+    async with pool.acquire() as conn, conn.transaction():
+        await conn.execute(
+            "INSERT INTO patreon_role_diffs (counts, samples) VALUES ($1::jsonb, $2::jsonb)",
+            json.dumps(diff["counts"]), json.dumps(diff["samples"]),
+        )
+        await conn.execute(
+            "DELETE FROM patreon_role_diffs WHERE created_at < now() - make_interval(days => $1)", DIFF_RETENTION_DAYS
+        )
+
+
+def _json(value) -> dict:
+    return json.loads(value) if isinstance(value, str) else dict(value or {})
+
+
+async def role_diff_history(days: int = 14) -> dict:
+    """The newest snapshot (counts and samples) plus the counts of every snapshot in the last `days` days."""
+    pool = await get_pool()
+    latest = await pool.fetchrow("SELECT created_at, counts, samples FROM patreon_role_diffs ORDER BY created_at DESC LIMIT 1")
+    rows = await pool.fetch(
+        "SELECT created_at, counts FROM patreon_role_diffs WHERE created_at >= now() - make_interval(days => $1) "
+        "ORDER BY created_at", days,
+    )
+    return {
+        "latest": None if latest is None else {
+            "created_at": latest["created_at"], "counts": _json(latest["counts"]), "samples": _json(latest["samples"])},
+        "history": [{"created_at": r["created_at"], "counts": _json(r["counts"])} for r in rows],
+    }

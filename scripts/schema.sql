@@ -142,6 +142,15 @@ CREATE TABLE IF NOT EXISTS patreon_members (
 
 CREATE INDEX IF NOT EXISTS idx_patreon_members_discord_user_id ON patreon_members (discord_user_id);
 
+CREATE TABLE IF NOT EXISTS patreon_role_diffs (
+    id          BIGSERIAL PRIMARY KEY,
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    counts      JSONB NOT NULL,
+    samples     JSONB NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_patreon_role_diffs_created_at ON patreon_role_diffs (created_at DESC);
+
 CREATE TABLE IF NOT EXISTS patreon_perk_claims (
     id                       BIGSERIAL PRIMARY KEY,
     discord_user_id          BIGINT NOT NULL,

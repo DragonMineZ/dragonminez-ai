@@ -7,6 +7,7 @@ import discord
 from aiohttp import web
 
 from bulmaai.database.db import get_pool
+from bulmaai.services import patreon_members
 from bulmaai.services.patreon_access import PatreonCreatorClient
 from bulmaai.services.patreon_grants import (
     PatreonGrantKind,
@@ -115,6 +116,25 @@ async def list_links(request: web.Request, actor: Actor) -> web.Response:
         for row in rows
     ]
     return web.json_response({"links": links, "page": page, "has_more": has_more})
+
+
+@routes.get("/api/patreon/role-diffs")
+@requires("patreon.view")
+async def role_diffs(request: web.Request, actor: Actor) -> web.Response:
+    """Shadow mode: the newest patron-role snapshot (who Patreon entitles vs who holds the role) and 14 days of counts."""
+    guild = require_guild(request)
+    data = await patreon_members.role_diff_history(14)
+    latest = data["latest"]
+    if latest is not None:
+        latest = {
+            "created_at": _iso(latest["created_at"]),
+            "counts": latest["counts"],
+            "samples": {
+                category: [_person(guild, int(uid)) for uid in ids] for category, ids in latest["samples"].items()
+            },
+        }
+    history = [{"created_at": _iso(row["created_at"]), "counts": row["counts"]} for row in data["history"]]
+    return web.json_response({"latest": latest, "history": history})
 
 
 _GRANT_COLUMNS = (

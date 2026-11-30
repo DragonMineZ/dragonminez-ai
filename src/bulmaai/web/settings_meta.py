@@ -192,6 +192,8 @@ META: dict[str, tuple[str, str, str]] = {
     "ai_monthly_budget_usd": ("advanced", "Monthly AI budget (USD)", "Claude API credit per month; the AI usage page measures spending against it."),
     "ai_budget_cycle_day": ("advanced", "AI budget renewal day", "UTC day of the month (1-28) the Claude API credit renews; the AI usage page's cycle starts on it."),
     "ai_knowledge_max_results": ("advanced", "Knowledge results", "Most knowledge entries (wiki, closed tickets, FAQ) one search returns to the support AI."),
+    "ai_knowledge_rerank": ("advanced", "Knowledge rerank", "Let a small model pick the best knowledge entries out of a wider search before the support AI sees them."),
+    "ai_knowledge_rerank_model": ("advanced", "Knowledge rerank model", "Claude model that reranks knowledge search results."),
     "ai_ticket_summary_model": ("advanced", "Ticket summary model", "Claude model that writes the summary when a ticket closes."),
     "ai_vision_model": ("advanced", "Vision model", "Claude model that reads images posted in support conversations."),
     "staff_ai_model": ("advanced", "Staff Bulma model", "Claude model that answers staff in Staff Bulma."),

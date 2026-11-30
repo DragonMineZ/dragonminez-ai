@@ -843,7 +843,8 @@ class SupportAgentTests(unittest.IsolatedAsyncioTestCase):
             search_hits=[hit],
         )
 
-        self.knowledge_search.assert_awaited_once_with("transform key", 5)
+        self.knowledge_search.assert_awaited_once()
+        self.assertEqual(self.knowledge_search.await_args.args, ("transform key", 5))
         block = create_message.await_args_list[1].kwargs["messages"][-1]["content"][0]
         self.assertEqual(
             block["content"],

@@ -2,7 +2,7 @@
 
   py scripts/support_eval.py build                    # backfill cases (staff-solved tickets, approved support info)
   py scripts/support_eval.py label [--relabel] [--limit N]
-  py scripts/support_eval.py retrieval [--k 5]        # no AI
+  py scripts/support_eval.py retrieval [--k 5] [--no-rerank]  # knowledge.search as the bot runs it (rerank = AI)
   py scripts/support_eval.py answers [--limit N] [--source S] [--model M]
   py scripts/support_eval.py report [--kind retrieval|answers]
 
@@ -11,6 +11,7 @@ Runs are written to data/evals/runs/<UTC stamp>-<kind>.json (gitignored) and dif
 import argparse
 import asyncio
 import dataclasses
+import functools
 import logging
 import sys
 from collections import Counter
@@ -102,21 +103,34 @@ def _save_and_report(kind: str, config: dict, metrics: dict, rows: list, extra: 
     _report(run, path)
 
 
-async def retrieval(*, k: int) -> None:
+async def retrieval(*, k: int, rerank: bool) -> None:
+    base = load_settings()
+    # No daily token caps here, like answers: a paused rerank would silently score plain FTS.
+    settings = dataclasses.replace(
+        base,
+        ai_daily_small_token_limit=None,
+        ai_daily_big_token_limit=None,
+        ai_knowledge_rerank=base.ai_knowledge_rerank and rerank,
+    )
+    search = functools.partial(knowledge.search, settings=settings)
+    started = _cost()
     labelled = await eval_cases.list_cases(labelled=True)
     cases = [case for case in labelled if case.expected_docs]
     # Support info cases are labelled '{}' by design (they live in the prompt, not in knowledge_docs): not gaps.
     gaps = sum(1 for case in labelled if not case.expected_docs and case.source != "support_info")
-    rows = await evals.gather_limited(cases, lambda case: evals.retrieval_case(case, search=knowledge.search, k=k))
+    rows = await evals.gather_limited(cases, lambda case: evals.retrieval_case(case, search=search, k=k))
     rows = [row for row in rows if not row.get("error")]
     metrics = evals.retrieval_metrics(rows, gaps=gaps)
     misses = [row for row in rows if not row["pass"]]
-    _save_and_report("retrieval", {"k": k}, metrics, rows)
+    spent = _cost() - started
+    config = {"k": k, "rerank": settings.ai_knowledge_rerank}
+    _save_and_report("retrieval", config, metrics, rows, {"cost_usd": round(spent, 4)})
     if misses:
         print(f"Misses ({len(misses)}):")
         for row in misses:
             print(f"  #{row['id']} [{row['source']}/{row['language']}] {evals.excerpt(row['question'])}")
             print(f"      expected {row['expected']}  got {row['got']}")
+    await _finish_ai(started)
 
 
 async def answers(*, limit: int | None, source: str | None, model: str | None) -> None:
@@ -169,7 +183,7 @@ async def _run(args: argparse.Namespace) -> None:
         elif args.command == "label":
             await label(relabel=args.relabel, limit=args.limit)
         elif args.command == "retrieval":
-            await retrieval(k=args.k)
+            await retrieval(k=args.k, rerank=not args.no_rerank)
         elif args.command == "answers":
             await answers(limit=args.limit, source=args.source, model=args.model)
     finally:
@@ -185,8 +199,9 @@ def main() -> None:
     label_parser = commands.add_parser("label", help="Label expected knowledge docs with Haiku.")
     label_parser.add_argument("--relabel", action="store_true", help="Label every active case again.")
     label_parser.add_argument("--limit", type=int)
-    retrieval_parser = commands.add_parser("retrieval", help="Score knowledge.search (no AI).")
+    retrieval_parser = commands.add_parser("retrieval", help="Score knowledge.search as the bot runs it.")
     retrieval_parser.add_argument("--k", type=int, default=5)
+    retrieval_parser.add_argument("--no-rerank", action="store_true", help="Plain full-text order, no AI.")
     answers_parser = commands.add_parser("answers", help="Replay cases through the support AI and grade them.")
     answers_parser.add_argument("--limit", type=int)
     answers_parser.add_argument("--source", choices=eval_cases.SOURCES)

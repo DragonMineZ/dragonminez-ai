@@ -444,7 +444,7 @@ async def _search_knowledge(query: str, settings: Any) -> list[dict[str, Any]]:
     if not query:
         return []
     try:
-        return await knowledge.search(query, _knowledge_max_results(settings))
+        return await knowledge.search(query, _knowledge_max_results(settings), settings=settings)
     except Exception:
         log.exception("Knowledge search failed", extra={"event": "support_knowledge_search_failed"})
         return []
@@ -453,7 +453,7 @@ async def _search_knowledge(query: str, settings: Any) -> list[dict[str, Any]]:
 async def _run_knowledge_tool(args: dict[str, Any], settings: Any) -> list[dict[str, Any]]:
     """The `search_knowledge` client tool. Raises on a DB failure (reported to the model as is_error)."""
     query = str(args.get("query") or "").strip()
-    return await knowledge.search(query, _knowledge_max_results(settings)) if query else []
+    return await knowledge.search(query, _knowledge_max_results(settings), settings=settings) if query else []
 
 
 async def _prefetch(bot: Any, user_id: int, text: str, account_key: Any = None) -> list[str]:

@@ -526,6 +526,10 @@ class Settings:
     # read them through /devlog and Staff Bulma's search_code_notes tool.
     code_notes_enabled: bool = True
     code_notes_model: str = "claude-haiku-5-5"
+    # One small-model call picks the best knowledge docs out of a wider full-text pool (services/knowledge.search);
+    # off, or on any failure, the plain full-text order is used.
+    ai_knowledge_rerank: bool = True
+    ai_knowledge_rerank_model: str = "claude-haiku-5-5"
     # Staff Bulma (services/staff_store): the Helper+ assistant. Requests per staff member per day; a distill pass
     # rewrites their memory notes after staff_ai_distill_every new vault messages.
     staff_ai_enabled: bool = True

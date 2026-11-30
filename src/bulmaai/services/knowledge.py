@@ -25,7 +25,7 @@ RERANK_POOL = 25
 RERANK_TIMEOUT_SECONDS = 10.0
 RERANK_QUERY_CHARS = 500
 RERANK_DOC_CHARS = 600
-RERANK_MAX_TOKENS = 300
+RERANK_MAX_TOKENS = 1500
 RERANK_SCHEMA = {
     "type": "object",
     "properties": {"order": {"type": "array", "items": {"type": "integer"}}},

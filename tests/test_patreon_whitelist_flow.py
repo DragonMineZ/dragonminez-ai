@@ -1673,3 +1673,43 @@ class ManualWhitelistKeysTests(unittest.TestCase):
         lines = ["# Manually added", "Dev", "KyoSleep", "# Auto-added by the bot", "SomePatron"]
         self.assertEqual(_manual_whitelist_keys(lines), {"dev", "kyosleep"})
         self.assertEqual(_manual_whitelist_keys(["Dev", "SomePatron"]), set())
+
+
+class AllowedListRouteTests(unittest.TestCase):
+    def _cog(self, get_file):
+        cog = PatreonWhitelistFlowCog.__new__(PatreonWhitelistFlowCog)
+        cog.gh = SimpleNamespace(base_branch="main", get_whitelist_file=get_file)
+        return cog
+
+    def _serve(self, cog):
+        loop = asyncio.new_event_loop()
+        import threading
+        thread = threading.Thread(target=loop.run_forever, daemon=True)
+        thread.start()
+        try:
+            return cog._handle_allowed_list(loop)
+        finally:
+            loop.call_soon_threadsafe(loop.stop)
+            thread.join(2)
+            loop.close()
+
+    def test_serves_live_file_uncached_and_reuses_it(self):
+        get_file = AsyncMock(return_value=("# Auto-added\nSteve\n", "sha"))
+        cog = self._cog(get_file)
+        first = self._serve(cog)
+        second = self._serve(cog)
+        self.assertEqual(first.status, 200)
+        self.assertEqual(first.body, b"# Auto-added\nSteve\n")
+        self.assertIn(("Cache-Control", "no-store"), first.headers)
+        self.assertEqual(second.body, first.body)
+        get_file.assert_awaited_once()
+
+    def test_github_down_without_copy_is_503_and_commit_fills_copy(self):
+        cog = self._cog(AsyncMock(side_effect=RuntimeError("down")))
+        self.assertEqual(self._serve(cog).status, 503)
+        cog.gh.get_whitelist_file = AsyncMock(return_value=("Steve\n", "sha"))
+        cog.gh.put_whitelist_file = AsyncMock(return_value="https://commit")
+        asyncio.run(cog._commit_whitelist(lambda lines: [*lines, "Alex"], "Add beta tester: Alex"))
+        cog.gh.get_whitelist_file = AsyncMock(side_effect=RuntimeError("down"))
+        served = self._serve(cog)
+        self.assertEqual(served.body, b"Steve\nAlex\n")

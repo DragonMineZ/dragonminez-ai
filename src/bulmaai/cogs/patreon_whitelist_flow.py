@@ -5,6 +5,7 @@ import asyncio
 import html
 import re
 import secrets
+import threading
 from hmac import compare_digest
 from urllib.parse import urlparse
 
@@ -73,6 +74,9 @@ PATREON_OAUTH_TTL_SECONDS = 10 * 60
 PATREON_WEBHOOK_PATH = "/patreon/webhook"
 BETA_ACCESS_ROUTE_PREFIX = "/beta-access/"
 BETA_ACCESS_START_PATH = "/beta-access/start"
+# The mod reads this instead of raw.githubusercontent.com (CDN-cached ~5 min), so a fresh verify works on rejoin.
+BETA_ACCESS_LIST_PATH = "/beta-access/allowed.txt"
+ALLOWED_LIST_TTL_SECONDS = 60
 BETA_ACCESS_NONCE_COOKIE = "dmz_beta_access_nonce"
 DISCORD_OAUTH_TTL_SECONDS = 10 * 60
 PROCESSED_OAUTH_STATE_TTL_SECONDS = PATREON_OAUTH_TTL_SECONDS + 60
@@ -429,6 +433,8 @@ class PatreonWhitelistFlowCog(ReloadableCog):
         self._beta_access_locks: dict[int, asyncio.Lock] = {}
         self._patreon_oauth_state_locks: dict[str, asyncio.Lock] = {}
         self._processed_patreon_oauth_states: dict[str, float] = {}
+        self._allowed_list: tuple[float, str] | None = None
+        self._allowed_list_lock = threading.Lock()
 
     def _build_github_service(self) -> GitHubService:
         settings = self.bot.settings
@@ -452,6 +458,9 @@ class PatreonWhitelistFlowCog(ReloadableCog):
             self._patreon_oauth_state_locks = {}
         if not hasattr(self, "_processed_patreon_oauth_states"):
             self._processed_patreon_oauth_states = {}
+        if not hasattr(self, "_allowed_list"):
+            self._allowed_list = None
+            self._allowed_list_lock = threading.Lock()
 
     def _beta_access_lock(self, member_id: int) -> asyncio.Lock:
         self._ensure_runtime_state()
@@ -724,6 +733,8 @@ class PatreonWhitelistFlowCog(ReloadableCog):
                 return patron_page.asset_response(path) or text_http_response(404, "Not found")
             if path == BETA_ACCESS_START_PATH:
                 return self._handle_beta_access_start(query)
+            if path == BETA_ACCESS_LIST_PATH:
+                return self._handle_allowed_list(loop)
             if path != discord_callback_path:
                 return text_http_response(404, "Not found")
 
@@ -757,6 +768,26 @@ class PatreonWhitelistFlowCog(ReloadableCog):
         register_extra_raw_webhook_route(
             path=PATREON_WEBHOOK_PATH,
             handle_request=handle_webhook,
+        )
+
+    def _handle_allowed_list(self, loop: asyncio.AbstractEventLoop) -> ReleaseWebhookHttpResponse:
+        """The live whitelist for the mod. Runs on a server thread; one GitHub read per TTL, stale copy on failure."""
+        self._ensure_runtime_state()
+        with self._allowed_list_lock:
+            cached = self._allowed_list
+            if cached is None or time.monotonic() - cached[0] > ALLOWED_LIST_TTL_SECONDS:
+                future = asyncio.run_coroutine_threadsafe(self.gh.get_whitelist_file(ref=self.gh.base_branch), loop)
+                try:
+                    text, _sha = future.result(timeout=10)
+                    cached = self._allowed_list = (time.monotonic(), text)
+                except Exception:
+                    log.warning("Could not read the whitelist for %s", BETA_ACCESS_LIST_PATH, exc_info=True)
+                    if cached is None:
+                        return text_http_response(503, "Whitelist unavailable")
+        return ReleaseWebhookHttpResponse(
+            status=200,
+            body=cached[1].encode("utf-8"),
+            headers=(("Cache-Control", "no-store"),),
         )
 
     def _handle_beta_access_start(self, query: dict[str, list[str]]) -> ReleaseWebhookHttpResponse:
@@ -1235,13 +1266,17 @@ class PatreonWhitelistFlowCog(ReloadableCog):
             new_lines = mutate([ln.strip() for ln in text.splitlines() if ln.strip()])
             if new_lines is None:
                 return None
+            new_text = ("\n".join(new_lines) + "\n") if new_lines else ""
             try:
-                return await self.gh.put_whitelist_file(
+                url = await self.gh.put_whitelist_file(
                     branch=self.gh.base_branch,
-                    new_text=("\n".join(new_lines) + "\n") if new_lines else "",
+                    new_text=new_text,
                     sha=sha,
                     message=message,
                 )
+                self._ensure_runtime_state()
+                self._allowed_list = (time.monotonic(), new_text)  # the mod sees it on the next join, no CDN wait
+                return url
             except HTTPError as exc:
                 if attempt == 2 or _github_error_status(exc) != 409:
                     raise

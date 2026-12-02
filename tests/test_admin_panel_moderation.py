@@ -294,7 +294,7 @@ class ModerationPanelTests(unittest.IsolatedAsyncioTestCase):
         sections = profile["sections"]
         self.assertEqual(sections["activity"]["data"]["level"], 1)
         self.assertIn("error", sections["tickets"])
-        self.assertIn("error", sections["dev_jar"])
+        self.assertNotIn("dev_jar", sections)
         self.assertEqual(sections["cases"]["data"][0]["source"], "automod")
         self.assertNotIn("patreon", sections)  # helpers can't see Patreon
 

@@ -41,7 +41,6 @@ LINES = (
     "Blocked {automod_today} scams today. Not today, Frieza.",
     "Top power level here: {top_level}. Train harder.",
     "Someone hit level {top_level}. Touch grass maybe?",
-    "{jar_downloads} dev jar downloads. Beta testers, assemble.",
     "Awake for {uptime}. Need a Senzu bean.",
     "Up {uptime} without a crash. Unlike your modpack.",
     "{bans_total} bans and counting. Don't be #{bans_next}.",
@@ -139,8 +138,7 @@ async def db_stats() -> dict:
           (SELECT count(*) FROM mod_cases WHERE action = 'warn' AND created_at > now() - interval '7 days') AS warns_week,
           (SELECT count(*) FROM mod_cases WHERE action = 'ban') AS bans_total,
           (SELECT count(*) FROM automod_hits WHERE created_at >= date_trunc('day', now())) AS automod_today,
-          (SELECT max(level) FROM member_activity) AS top_level,
-          (SELECT count(*) FROM dev_jar_user_downloads) AS jar_downloads
+          (SELECT max(level) FROM member_activity) AS top_level
         """
     )
     stats = {key: int(value) for key, value in dict(row).items() if value is not None}

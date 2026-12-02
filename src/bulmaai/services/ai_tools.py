@@ -21,9 +21,6 @@ from bulmaai.github.github_service import GitHubService
 from bulmaai.services import code_notes, mod_source
 from bulmaai.services.bug_reports import list_bug_reports_by_reporter
 from bulmaai.services.curseforge_state import get_curseforge_project_state
-from bulmaai.services.dev_jar_download_records import has_completed_dev_jar_download
-from bulmaai.services.dev_jar_downloads import parse_dev_jar_filename
-from bulmaai.services.dev_jar_published_state import get_published_dev_jar_file_name, get_published_dev_jar_state
 from bulmaai.services.patch_notes import build_patch_notes_url, get_patch_notes_state
 from bulmaai.services import patreon_members
 from bulmaai.services.patreon_access import PatreonCreatorClient
@@ -34,7 +31,7 @@ from bulmaai.services.patreon_grants import (
 )
 from bulmaai.ui import ai_asks
 from bulmaai.ui.ticket_views import CATEGORIES
-from bulmaai.utils.permissions import has_any_allowed_role, has_patreon_access_role, is_admin
+from bulmaai.utils.permissions import has_patreon_access_role
 
 log = logging.getLogger(__name__)
 
@@ -67,18 +64,6 @@ def _find_member(bot: Any, user_id: int) -> Any:
     return None
 
 
-def _is_patron(bot: Any, settings: Any, discord_user_id: str | None) -> bool:
-    """Patreon access role or tester role: the people who have the dev jar."""
-    member = _find_member(bot, int(discord_user_id or 0))
-    return bool(
-        member is not None
-        and (
-            has_patreon_access_role(member, settings=settings)
-            or has_any_allowed_role(member, settings.dev_jar_tester_role_ids)
-        )
-    )
-
-
 def _days(moment: datetime | None, now: datetime) -> int | None:
     return None if moment is None else abs(now - moment).days
 
@@ -109,20 +94,11 @@ async def get_patreon_status(discord_user_id: str | None = None, _bot_context: A
     user_id = int(discord_user_id or 0)
     settings = _settings(_bot_context)
     member = _find_member(_bot_context, user_id)
-    link, grants, gifted, published, synced = await asyncio.gather(
+    link, grants, gifted, synced = await asyncio.gather(
         get_patreon_link(user_id),
         list_active_grants_for_owner(user_id),
         list_active_gifts_for_beneficiary(user_id),
-        get_published_dev_jar_file_name(),
         _synced_member(user_id, settings),
-    )
-    can_download = bool(
-        member is not None
-        and (
-            is_admin(member)
-            or has_any_allowed_role(member, settings.dev_jar_patreon_role_ids)
-            or has_any_allowed_role(member, settings.dev_jar_tester_role_ids)
-        )
     )
     return {
         "in_discord_server": member is not None,
@@ -135,11 +111,6 @@ async def get_patreon_status(discord_user_id: str | None = None, _bot_context: A
         ],
         "gifts_given": sum(1 for grant in grants if str(grant.kind) == "gift"),
         "gifted_access_received": [{"minecraft_username": grant.minecraft_username} for grant in gifted],
-        "can_download_dev_jar": can_download,
-        "current_dev_jar": published if can_download else None,
-        "downloaded_current_dev_jar": bool(
-            published and await has_completed_dev_jar_download(user_id, published)
-        ),
         "patreon_membership": _membership_summary(synced, settings),
         # a test user's stand-in membership has no real Patreon member to ask about
         "recent_payment": await _recent_payment(
@@ -196,24 +167,16 @@ def _parse_time(value: Any) -> datetime | None:
         return None
 
 
-async def _release_times(settings: Any) -> tuple[datetime, tuple[str, datetime] | None] | None:
-    """(public release time, (dev jar file, published_at) or None), or None when unknown."""
+async def _public_release_time(settings: Any) -> datetime | None:
     try:
-        curseforge, dev_jar = await asyncio.gather(
-            get_curseforge_project_state(settings.curseforge_project_id),
-            get_published_dev_jar_state(),
-        )
+        curseforge = await get_curseforge_project_state(settings.curseforge_project_id)
     except Exception:
         log.exception("Known-issue release lookup failed", extra={"event": "known_issues_release_lookup_failed"})
         return None
-    if curseforge is None or curseforge.last_processed_at is None:
-        return None
-    return curseforge.last_processed_at, dev_jar
+    return curseforge.last_processed_at if curseforge is not None else None
 
 
-def _fix_status(
-    item: dict[str, Any], times: tuple[datetime, tuple[str, datetime] | None], is_patron: bool
-) -> dict[str, Any]:
+def _fix_status(item: dict[str, Any], public_at: datetime) -> dict[str, Any]:
     if item.get("state") != "closed":
         return {}
     if item.get("state_reason") != "completed":
@@ -221,25 +184,14 @@ def _fix_status(
     closed_at = _parse_time(item.get("closed_at"))
     if closed_at is None:
         return {}
-    # ponytail: date-based (closed_at vs release/publish time), not commit ancestry; use the compare API on the closing commit if it misreports.
-    public_at, dev_jar = times
-    if closed_at <= public_at:
-        return {"fix": "in_public_release"}
-    if is_patron and dev_jar is not None and closed_at <= dev_jar[1]:
-        fix: dict[str, Any] = {"fix": "in_dev_jar"}
-        try:
-            fix["dev_jar_version"] = parse_dev_jar_filename(dev_jar[0]).version
-        except ValueError:
-            pass
-        return fix
-    return {"fix": "pending_release"}
+    # ponytail: date-based (closed_at vs release time), not commit ancestry; use the compare API on the closing commit if it misreports.
+    return {"fix": "in_public_release" if closed_at <= public_at else "pending_release"}
 
 
 async def search_known_issues(
     query: str = "", discord_user_id: str | None = None, _bot_context: Any = None
 ) -> dict[str, Any]:
     settings = _settings(_bot_context)
-    is_patron = _is_patron(_bot_context, settings, discord_user_id)
     service = GitHubService(
         auth=GitHubAppAuth(
             app_id=settings.GH_APP_ID,
@@ -250,9 +202,9 @@ async def search_known_issues(
         repo=settings.bug_report_repo,
         base_branch=settings.GITHUB_BASE_BRANCH,
     )
-    items, times = await asyncio.gather(
+    items, public_at = await asyncio.gather(
         service.search_issues(query.strip()[:200], per_page=8),
-        _release_times(settings),
+        _public_release_time(settings),
     )
     return {
         "issues": [
@@ -263,7 +215,7 @@ async def search_known_issues(
                 "labels": [label.get("name") for label in item.get("labels") or [] if isinstance(label, dict)],
                 "updated_at": (item.get("updated_at") or "")[:10] or None,
                 "url": item.get("html_url"),
-                **(_fix_status(item, times, is_patron) if times is not None else {}),
+                **(_fix_status(item, public_at) if public_at is not None else {}),
             }
             for item in items
             if "pull_request" not in item
@@ -274,20 +226,11 @@ async def search_known_issues(
 async def get_latest_releases(
     include_patch_notes: bool = True, discord_user_id: str | None = None, _bot_context: Any = None
 ) -> dict[str, Any]:
-    """The dev jar is shown only to patrons and testers: everyone else only has the public release."""
     settings = _settings(_bot_context)
-    curseforge, published, patch_notes = await asyncio.gather(
+    curseforge, patch_notes = await asyncio.gather(
         get_curseforge_project_state(settings.curseforge_project_id),
-        get_published_dev_jar_file_name(),
         get_patch_notes_state(settings.patch_notes_branch, settings.patch_notes_file_path),
     )
-    dev_jar = None
-    if published:
-        try:
-            artifact = parse_dev_jar_filename(published)
-            dev_jar = {"version": artifact.version, "commit": artifact.commit_sha[:7]}
-        except ValueError:
-            dev_jar = {"file": published}
     result: dict[str, Any] = {
         "latest_public_release": (
             {
@@ -304,8 +247,6 @@ async def get_latest_releases(
             settings.patch_notes_repo, settings.patch_notes_branch, settings.patch_notes_file_path
         ),
     }
-    if _is_patron(_bot_context, settings, discord_user_id):
-        result["current_dev_jar_for_patrons"] = dev_jar
     if include_patch_notes and patch_notes is not None:
         result["patch_notes_excerpt"] = patch_notes.content[:PATCH_NOTES_EXCERPT_CHARS]
     return result
@@ -465,10 +406,9 @@ _USER_ID_PROPERTY = {
 TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "get_patreon_status": _function_schema(
         "get_patreon_status",
-        "The requester's Patreon link, Discord patron role, beta whitelist entries, gifts and dev jar "
-        "access/download state, plus patreon_membership: what Patreon says about the Discord account connected "
+        "The requester's Patreon link, Discord patron role, beta whitelist entries and gifts, plus patreon_membership: what Patreon says about the Discord account connected "
         "in their Patreon settings (status, tiers, whether that entitles them to the patron role), even when they "
-        "never linked with the bot. Use for any Patreon, whitelist, beta/alpha access or dev jar question.",
+        "never linked with the bot. Use for any Patreon, whitelist, beta/alpha access question.",
         {"discord_user_id": _USER_ID_PROPERTY},
     ),
     "get_user_bug_reports": _function_schema(
@@ -479,10 +419,8 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     "search_known_issues": _function_schema(
         "search_known_issues",
         "Search DragonMineZ GitHub issues (open and closed) for a crash/bug symptom to see if it is known or fixed. "
-        "On closed issues, `fix` says where the fix is available to this requester: in_public_release (update "
-        "from CurseForge), in_dev_jar (patron dev jar, with dev_jar_version), pending_release (fixed, coming in "
-        "the next release), not_fixed (closed without a fix). Never mention or promise a dev jar unless "
-        "fix is in_dev_jar.",
+        "On closed issues, `fix` says where the fix is: in_public_release (update from CurseForge), "
+        "pending_release (fixed, coming in the next release), not_fixed (closed without a fix).",
         {
             "query": {"type": "string", "description": "A few keywords, e.g. an exception name or feature."},
             "discord_user_id": _USER_ID_PROPERTY,
@@ -490,8 +428,7 @@ TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     ),
     "get_latest_releases": _function_schema(
         "get_latest_releases",
-        "Latest public CurseForge release and the patch notes; the current dev jar version only when the "
-        "requester is a patron. Never mention a dev jar version that isn't in this output.",
+        "Latest public CurseForge release and the patch notes.",
         {
             "include_patch_notes": {"type": "boolean", "description": "Include a patch notes excerpt."},
             "discord_user_id": _USER_ID_PROPERTY,

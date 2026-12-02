@@ -67,7 +67,7 @@ Lasting decisions and prohibitions. This is not a changelog or task log: record 
   - `/database` is Bruno-only.
   - GitHub PR merge/close needs panel ADMIN; issue actions need staff.
 - Bans (and timeouts) are appealed only through the appeals website (`appeals.` host) while `appeals_channel_id` is set; ban/timeout DMs link there. The old in-Discord appeal button and its flow are gone (2026-11-05); without the site a ban DM has no appeal button. Staff Accept/Deny on the card: first click wins (`WHERE outcome IS NULL`), Accept lifts through `perform()`. The bot never DMs the outcome; the site's status page is the answer.
-- Known gaps, left on purpose: Cyrillic confusables in banned words, replay protection on `/dmz-release` and `/dmz-dev-jar`, panel session revocation, XP for automod-deleted messages.
+- Known gaps, left on purpose: Cyrillic confusables in banned words, panel session revocation, XP for automod-deleted messages.
 
 ## Anything that must survive a restart
 
@@ -144,6 +144,8 @@ Console actions are private to Bruno:
 - Gifts: Contributor and Benefactor each gift beta to 1 person (Bruno, 2026-11-28; Benefactor used to get 2). Gifting yourself (`/patreon gift` without `recipient`) is a second Minecraft name of your own and uses that slot; one gift per person.
 - Welcome DMs are per tier (Supporter / Contributor / Benefactor) and per change (new, upgrade, downgrade), in the member's language. Closed DMs: the guide goes to the patron chat `patreon_onboarding_fallback_channel_id` (default 1287883800805642351), pinging only them (Bruno, 2026-11-28).
 - Patreon perks (custom clothing, hairstyle, NPC skin) are claimed from the ticket panel's Patreon check, once per perk. A claim stays the member's once made: losing the role or tier later never cancels it, the work goes on (Bruno, 2026-11-27). Yuseix makes them (`patreon_perk_user_ids`, his id is the default on purpose: Bruno, 2026-11-27). Plan: A claims + ticket (done), B Accept/Reject → Notion Tracker item (done; the second automatic Notion write besides confirmed bugs, allowed by Bruno), C Ship it opens a PR on the mod repo built like Yuseix's own Patreon armor/hair commits (done; a person merges, never the bot; custom-model outfits and NPC skins stay by hand), D release DM.
+- Staff upload jars by hand (Bruno, 2026-12-02): the release approval (`/dmz-release`), the build gate, CI dev-jar uploads and one-time download links are deleted. Don't bring back release or jar automation. Beta access, Patreon linking and the whitelist stay.
+- The mod's join check reads the bot's live list (`/beta-access/allowed.txt`) so newly verified players only rejoin, no game restart (Bruno, 2026-12-02; 3.0 only, the public 2.x repo is left alone).
 - `DragonMineZ/.github/allowed_betatesters.txt` has a `# Manually added` section above `# Auto-added`. The bot never removes names above that header and appends at the end, so `# Auto-added` stays the last section. No blank lines (the bot's rewrite drops them).
 
 ## Mail inbox

@@ -214,38 +214,6 @@ CREATE INDEX IF NOT EXISTS idx_patreon_whitelist_grants_minecraft_username
     ON patreon_whitelist_grants (minecraft_username);
 
 
-CREATE TABLE IF NOT EXISTS dev_jar_user_downloads (
-    discord_user_id BIGINT NOT NULL,
-    file_name       TEXT NOT NULL,
-    downloaded_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (discord_user_id, file_name)
-);
-
-CREATE INDEX IF NOT EXISTS idx_dev_jar_user_downloads_file_name
-    ON dev_jar_user_downloads (file_name);
-
-CREATE TABLE IF NOT EXISTS dev_jar_pending_review (
-    id                   INTEGER PRIMARY KEY DEFAULT 1,
-    channel_id           BIGINT,
-    message_id           BIGINT,
-    artifact_file_name   TEXT NOT NULL,
-    artifact_version     TEXT NOT NULL,
-    artifact_commit_sha  TEXT NOT NULL,
-    artifact_sha256      TEXT,
-    workflow_run_url     TEXT,
-    commits              JSONB NOT NULL DEFAULT '[]',
-    created_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    updated_at           TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT dev_jar_pending_review_singleton CHECK (id = 1)
-);
-
-CREATE TABLE IF NOT EXISTS dev_jar_published_state (
-    id                   INTEGER PRIMARY KEY DEFAULT 1,
-    artifact_file_name   TEXT NOT NULL,
-    published_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-    CONSTRAINT dev_jar_published_state_singleton CHECK (id = 1)
-);
-
 CREATE TABLE IF NOT EXISTS patch_notes_state (
     branch        TEXT NOT NULL,
     file_path     TEXT NOT NULL,
@@ -479,33 +447,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_joiner_alerts_alert
 
 CREATE INDEX IF NOT EXISTS idx_joiner_alerts_due
     ON joiner_alerts (expires_at) WHERE outcome IS NULL;
-
--- Build gate (cogs/build_gate.py): a Java push asks staff-devs before the dev-jar workflow runs. Rows are
--- the durable state: the 1h auto-close sweep and the live build-progress tracker both resume from here.
-CREATE TABLE IF NOT EXISTS build_requests (
-    id          BIGSERIAL PRIMARY KEY,
-    repo        TEXT NOT NULL,
-    branch      TEXT NOT NULL,
-    head_sha    TEXT NOT NULL,
-    pusher      TEXT NOT NULL,
-    commits     JSONB NOT NULL DEFAULT '[]'::jsonb,
-    source      TEXT NOT NULL DEFAULT 'push',
-    status      TEXT NOT NULL DEFAULT 'pending',
-    channel_id  BIGINT,
-    message_id  BIGINT,
-    expires_at  TIMESTAMPTZ NOT NULL,
-    decided_by  BIGINT,
-    decided_at  TIMESTAMPTZ,
-    run_id      BIGINT,
-    run_url     TEXT,
-    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-ALTER TABLE build_requests ADD COLUMN IF NOT EXISTS changelog TEXT;
-ALTER TABLE build_requests ADD COLUMN IF NOT EXISTS preview_message_id BIGINT;
-
-CREATE INDEX IF NOT EXISTS idx_build_requests_created ON build_requests (created_at DESC);
-CREATE INDEX IF NOT EXISTS idx_build_requests_open ON build_requests (status) WHERE status IN ('pending', 'building');
 
 -- Channels locked by /lock or a lockdown, with the @everyone overwrites to restore on unlock.
 CREATE TABLE IF NOT EXISTS mod_locked_channels (

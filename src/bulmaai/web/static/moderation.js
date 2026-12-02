@@ -4,7 +4,6 @@
   const { h, api, run, can, time, user, badge, table, field, dialog, t } = Panel;
 
   Panel.i18n({
-    "Dev jar": "Jar de desarrollo",
     "Name, display name or user ID…": "Nombre, apodo o ID de usuario…",
     "Search members": "Buscar miembros",
     "Search": "Buscar",
@@ -40,8 +39,6 @@
     "Level": "Nivel",
     "XP": "XP",
     "Last XP award": "Último XP otorgado",
-    "Downloads": "Descargas",
-    "Last download": "Última descarga",
     "Account created": "Cuenta creada",
     "Joined server": "Se unió al servidor",
     "Closed": "Cerrado",
@@ -444,9 +441,6 @@
         stat(t("Level"), String(a.level)),
         stat(t("XP"), `${a.xp} / ${a.next_level_xp}`),
         stat(t("Last XP award"), time(a.last_award_at)))),
-      section(t("Dev jar"), s.dev_jar, (d) => h("div", { class: "grid" },
-        stat(t("Downloads"), String(d.downloads)),
-        stat(t("Last download"), time(d.last_download_at)))),
       section(t("Mod cases"), s.cases, (cases) => [
         table(caseColumns({ withUser: false }), cases, { empty: t("No cases.") }),
         h("p", { class: "small" }, h("a", { href: `#/audit/${p.user.id}` }, t("View all cases ›")))]),

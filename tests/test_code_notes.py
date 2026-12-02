@@ -303,12 +303,14 @@ class StaffToolRunTests(unittest.IsolatedAsyncioTestCase):
 
 class WebhookTests(unittest.IsolatedAsyncioTestCase):
     def make_cog(self, **settings):
-        from bulmaai.cogs.build_gate import BuildGateCog
+        from bulmaai.cogs.mod_push import ModPushCog
 
-        cog = BuildGateCog.__new__(BuildGateCog)
+        cog = ModPushCog.__new__(ModPushCog)
         cog.repo_full_name = REPO
         cog.github = MagicMock()
-        cog.settings = SimpleNamespace(code_notes_enabled=True, ai_daily_small_token_limit=10**9, **settings)
+        cog.bot = SimpleNamespace(
+            settings=SimpleNamespace(code_notes_enabled=True, ai_daily_small_token_limit=10**9, **settings)
+        )
         return cog
 
     async def test_a_main_branch_push_schedules_the_job(self):
@@ -333,7 +335,7 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         process = AsyncMock()
         with patch.object(code_notes, "process_commits", process):
             off = self.make_cog()
-            off.settings.code_notes_enabled = False
+            off.bot.settings.code_notes_enabled = False
             off._queue_code_notes(push(raw_commit()), asyncio.get_running_loop())
             with patch.object(ai_budget, "is_paused", return_value=True):
                 self.make_cog()._queue_code_notes(push(raw_commit()), asyncio.get_running_loop())
@@ -346,12 +348,29 @@ class WebhookTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(code_notes, "push_commits", side_effect=RuntimeError("boom")):
             cog._queue_code_notes(push(raw_commit()), asyncio.get_running_loop())
 
-    def test_build_gate_still_ignores_a_main_push(self):
-        from bulmaai.services import build_gate
+    async def test_route_checks_the_signature_and_takes_any_push(self):
+        import hashlib
+        import hmac
+        import json
 
-        payload = push(raw_commit(modified=["A.java"]), after="a" * 40)
-        self.assertIsNone(build_gate.parse_push(payload, repo_full_name=REPO, ignore_branches=("main",)))
-        self.assertEqual(len(code_notes.push_commits(payload, repo_full_name=REPO)), 1)
+        from bulmaai.services import release_webhook
+
+        cog = self.make_cog(github_push_webhook_secret="s3cret")
+        queued = []
+        cog._queue_code_notes = lambda payload, loop: queued.append(payload)
+        await cog.on_startup()
+        try:
+            route = release_webhook._extra_raw_routes["/dmz-github-push"]
+            body = json.dumps(push(raw_commit(modified=["A.java"]))).encode()
+            signature = "sha256=" + hmac.new(b"s3cret", body, hashlib.sha256).hexdigest()
+            bad = route.handle_request(body, {"X-Hub-Signature-256": "sha256=0", "X-GitHub-Event": "push"})
+            good = route.handle_request(body, {"X-Hub-Signature-256": signature, "X-GitHub-Event": "push"})
+        finally:
+            await cog.on_shutdown()
+        self.assertEqual(bad.status, 401)
+        self.assertEqual(good.status, 202)
+        self.assertEqual(len(queued), 1)
+        self.assertNotIn("/dmz-github-push", release_webhook._extra_raw_routes)
 
 
 class DevlogCardTests(unittest.IsolatedAsyncioTestCase):

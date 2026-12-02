@@ -99,61 +99,12 @@ class ConfigSettingsTests(unittest.TestCase):
             os.environ,
             {
                 "DEV_JAR_DOWNLOAD_CHANNEL_ID": "1223439164121419838",
-                "DEV_JAR_DOWNLOAD_PUBLIC_BASE_URL": "https://downloads.example.test",
-                "DEV_JAR_DOWNLOAD_WEBHOOK_PATH": "/dmz-dev-jar",
-                "DEV_JAR_DOWNLOAD_DOWNLOAD_PATH": "/dev-download",
-                "DEV_JAR_DOWNLOAD_UPLOAD_DIR": "/custom/env/dev-jars",
             },
             clear=False,
         ):
             settings = load_settings(include_overrides=False)
 
         self.assertEqual(settings.dev_jar_download_channel_id, 1223439164121419838)
-        self.assertEqual(settings.dev_jar_download_public_base_url, "https://downloads.example.test")
-        self.assertEqual(settings.dev_jar_download_upload_dir, "/custom/env/dev-jars")
-        self.assertEqual(settings.dev_jar_download_webhook_path, "/dmz-dev-jar")
-        self.assertEqual(settings.dev_jar_download_download_path, "/dev-download")
-
-    def test_dev_jar_review_channel_settings_are_environment_configurable(self) -> None:
-        with patch.dict(
-            os.environ,
-            {"DEV_JAR_REVIEW_CHANNEL_ID": "111222333444555666"},
-            clear=False,
-        ):
-            settings = load_settings(include_overrides=False)
-
-        self.assertEqual(settings.dev_jar_review_channel_id, 111222333444555666)
-
-    def test_dev_jar_review_channel_defaults_to_staff_devs_channel(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "DISCORD_TOKEN": "dummy-discord-token",
-                "ANTHROPIC_API_KEY": "dummy-anthropic-key",
-                "GH_APP_PRIVATE_KEY_PEM": "dummy-github-key",
-            },
-            clear=True,
-        ):
-            settings = load_settings(include_overrides=False)
-
-        self.assertEqual(settings.dev_jar_review_channel_id, 1370061119586173070)
-
-    def test_dev_jar_public_base_url_defaults_to_downloads_domain(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "DISCORD_TOKEN": "dummy-discord-token",
-                "ANTHROPIC_API_KEY": "dummy-anthropic-key",
-                "GH_APP_PRIVATE_KEY_PEM": "dummy-github-key",
-            },
-            clear=True,
-        ):
-            settings = load_settings(include_overrides=False)
-
-        self.assertEqual(
-            settings.dev_jar_download_public_base_url,
-            "https://downloads.dragonminez.com",
-        )
 
     def test_wiki_settings_default_to_mediawiki_and_are_environment_configurable(self) -> None:
         base_env = {
@@ -307,20 +258,6 @@ class ConfigSettingsTests(unittest.TestCase):
             (1287877272224665640, 1287877305259130900),
         )
         self.assertEqual(settings.dev_jar_tester_role_ids, (1286814599215317034,))
-
-    def test_dev_jar_download_upload_dir_defaults_when_env_missing(self) -> None:
-        with patch.dict(
-            os.environ,
-            {
-                "DISCORD_TOKEN": "dummy-discord-token",
-                "ANTHROPIC_API_KEY": "dummy-anthropic-key",
-                "GH_APP_PRIVATE_KEY_PEM": "dummy-github-key",
-            },
-            clear=True,
-        ):
-            settings = load_settings(include_overrides=False)
-
-        self.assertEqual(settings.dev_jar_download_upload_dir, "/var/www/dragonminez/dev-jars")
 
     def test_patreon_staff_and_role_ids_are_environment_configurable(self) -> None:
         with patch.dict(

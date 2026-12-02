@@ -260,32 +260,13 @@ class BulmaAI(discord.Bot):
         settings = self.settings
         if self.release_webhook_server is not None or not settings.release_webhook_enabled:
             return
-        if not settings.release_webhook_secret:
-            log.error(
-                "Release webhook is enabled but DMZ_RELEASE_BOT_WEBHOOK_SECRET is not set; "
-                "webhook listener will not start."
-            )
-            return
-        server = ReleaseWebhookServer(
-            host=settings.release_webhook_host,
-            port=settings.release_webhook_port,
-            path=settings.release_webhook_path,
-            secret=settings.release_webhook_secret,
-            loop=asyncio.get_running_loop(),
-            on_payload=self._handle_release_payload,
-        )
+        server = ReleaseWebhookServer(host=settings.release_webhook_host, port=settings.release_webhook_port)
         try:
             server.start()
         except OSError:
             log.exception("Release webhook failed to bind %s:%s", settings.release_webhook_host, settings.release_webhook_port)
             return
         self.release_webhook_server = server
-
-    async def _handle_release_payload(self, payload: dict) -> None:
-        cog = self.get_cog("ReleaseApprovalCog")
-        if cog is None:
-            raise RuntimeError("Release candidate arrived while ReleaseApprovalCog isn't loaded")
-        await cog.handle_webhook_payload(payload)
 
     async def close(self) -> None:
         """Called when the bot is shutting down."""

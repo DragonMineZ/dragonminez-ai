@@ -17,11 +17,12 @@ import sys
 import discord
 from discord.ext import commands, tasks
 
-from bulmaai.services import build_gate, panel_logs, update_engine
+from bulmaai.services import panel_logs, update_engine
 from bulmaai.services.release_webhook import (
     register_extra_raw_webhook_route,
     text_http_response,
     unregister_extra_raw_webhook_route,
+    verify_github_signature,
 )
 from bulmaai.services.update_engine import git, run, tail
 from bulmaai.services.update_plan import plan_update
@@ -50,7 +51,7 @@ BRUNO_ONLY = discord.AllowedMentions(users=[discord.Object(BRUNO_ID)], everyone=
 
 def push_webhook_response(secret: str | None, body: bytes, headers, *, branch: str = "main") -> tuple[int, str, bool]:
     """(status, text, should_check) for a GitHub webhook delivery on the bot's own repo."""
-    if not build_gate.verify_signature(secret, body, headers.get("X-Hub-Signature-256")):
+    if not verify_github_signature(secret, body, headers.get("X-Hub-Signature-256")):
         return 401, "Bad signature", False
     event = headers.get("X-GitHub-Event")
     if event == "ping":

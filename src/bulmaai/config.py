@@ -81,9 +81,7 @@ DEFAULT_INITIAL_EXTENSIONS: Sequence[str] = (
     "bulmaai.cogs.patreon_announcements",
     "bulmaai.cogs.patreon_members",
     "bulmaai.cogs.curseforge_updates",
-    "bulmaai.cogs.release_approval",
-    "bulmaai.cogs.dev_jar_downloads",
-    "bulmaai.cogs.build_gate",
+    "bulmaai.cogs.mod_push",
     "bulmaai.cogs.patch_notes_updates",
     "bulmaai.cogs.bug_reports",
     "bulmaai.cogs.power_level",
@@ -200,15 +198,7 @@ DEFAULT_BOT_RESTART_CHANNEL_ID = 1223439164121419838
 DEFAULT_RELEASE_WEBHOOK_ENABLED = True
 DEFAULT_RELEASE_WEBHOOK_HOST = "0.0.0.0"
 DEFAULT_RELEASE_WEBHOOK_PORT = 8088
-DEFAULT_RELEASE_WEBHOOK_PATH = "/dmz-release"
-DEFAULT_DEV_JAR_DOWNLOAD_ENABLED = True
 DEFAULT_DEV_JAR_DOWNLOAD_CHANNEL_ID = 1516564287210913932
-DEFAULT_DEV_JAR_REVIEW_CHANNEL_ID = 1370061119586173070
-DEFAULT_DEV_JAR_DOWNLOAD_PUBLIC_BASE_URL: str | None = "https://downloads.dragonminez.com"
-DEFAULT_DEV_JAR_DOWNLOAD_UPLOAD_DIR = "/var/www/dragonminez/dev-jars"
-DEFAULT_DEV_JAR_DOWNLOAD_WEBHOOK_PATH = "/dmz-dev-jar"
-DEFAULT_DEV_JAR_DOWNLOAD_DOWNLOAD_PATH = "/dev-download"
-DEFAULT_DEV_JAR_DOWNLOAD_TOKEN_TTL_SECONDS = 5 * 60
 DEFAULT_DEV_JAR_ANNOUNCEMENT_CHANNEL_IDS: Sequence[int] = (
     1516564287210913932,
     1453303311330709674,
@@ -299,9 +289,7 @@ NON_OVERRIDABLE_SETTINGS = {
     "patreon_oauth_client_secret",
     "patreon_webhook_secret",
     "curseforge_api_key",
-    "release_webhook_secret",
     "github_push_webhook_secret",
-    "dev_jar_download_upload_dir",
     "panel_session_secret",
     "mail_user",
     "mail_password",
@@ -389,16 +377,7 @@ class Settings:
     release_webhook_enabled: bool
     release_webhook_host: str
     release_webhook_port: int
-    release_webhook_path: str
-    release_webhook_secret: str | None
-    dev_jar_download_enabled: bool
     dev_jar_download_channel_id: int | None
-    dev_jar_review_channel_id: int | None
-    dev_jar_download_public_base_url: str | None
-    dev_jar_download_upload_dir: str | None
-    dev_jar_download_webhook_path: str
-    dev_jar_download_download_path: str
-    dev_jar_download_token_ttl_seconds: int
     dev_jar_announcement_channel_ids: Sequence[int]
     dev_jar_patreon_role_ids: Sequence[int]
     dev_jar_tester_role_ids: Sequence[int]
@@ -603,13 +582,6 @@ class Settings:
     # Weekly digest, Mondays; empty channel = the text channel named staff-general.
     moderation_digest_enabled: bool = True
     moderation_digest_channel_id: int | None = None
-    # Build gate: a Java push asks staff-devs before the dev-jar workflow runs. Empty channel = dev_jar_review_channel_id.
-    build_gate_enabled: bool = True
-    build_gate_channel_id: int | None = None
-    build_gate_webhook_path: str = "/dmz-github-push"
-    build_gate_workflow: str = "dev-jar-upload.yml"
-    build_gate_expire_minutes: int = 60
-    build_gate_window_minutes: int = 30
     github_push_webhook_secret: str | None = None
 
 
@@ -819,46 +791,10 @@ def _build_settings_from_env() -> Settings:
             _get_env_int("RELEASE_WEBHOOK_PORT", DEFAULT_RELEASE_WEBHOOK_PORT)
             or DEFAULT_RELEASE_WEBHOOK_PORT
         ),
-        release_webhook_path=(
-            _get_env("RELEASE_WEBHOOK_PATH", DEFAULT_RELEASE_WEBHOOK_PATH)
-            or DEFAULT_RELEASE_WEBHOOK_PATH
-        ),
-        release_webhook_secret=_get_env("DMZ_RELEASE_BOT_WEBHOOK_SECRET"),
         github_push_webhook_secret=_get_env("GITHUB_PUSH_WEBHOOK_SECRET"),
-        dev_jar_download_enabled=_get_env_bool(
-            "DEV_JAR_DOWNLOAD_ENABLED",
-            DEFAULT_DEV_JAR_DOWNLOAD_ENABLED,
-        ),
         dev_jar_download_channel_id=_get_env_int(
             "DEV_JAR_DOWNLOAD_CHANNEL_ID",
             DEFAULT_DEV_JAR_DOWNLOAD_CHANNEL_ID,
-        ),
-        dev_jar_review_channel_id=_get_env_int(
-            "DEV_JAR_REVIEW_CHANNEL_ID",
-            DEFAULT_DEV_JAR_REVIEW_CHANNEL_ID,
-        ),
-        dev_jar_download_public_base_url=_get_env(
-            "DEV_JAR_DOWNLOAD_PUBLIC_BASE_URL",
-            DEFAULT_DEV_JAR_DOWNLOAD_PUBLIC_BASE_URL,
-        ),
-        dev_jar_download_upload_dir=(
-            _get_env("DEV_JAR_DOWNLOAD_UPLOAD_DIR", DEFAULT_DEV_JAR_DOWNLOAD_UPLOAD_DIR)
-            or DEFAULT_DEV_JAR_DOWNLOAD_UPLOAD_DIR
-        ),
-        dev_jar_download_webhook_path=(
-            _get_env("DEV_JAR_DOWNLOAD_WEBHOOK_PATH", DEFAULT_DEV_JAR_DOWNLOAD_WEBHOOK_PATH)
-            or DEFAULT_DEV_JAR_DOWNLOAD_WEBHOOK_PATH
-        ),
-        dev_jar_download_download_path=(
-            _get_env("DEV_JAR_DOWNLOAD_DOWNLOAD_PATH", DEFAULT_DEV_JAR_DOWNLOAD_DOWNLOAD_PATH)
-            or DEFAULT_DEV_JAR_DOWNLOAD_DOWNLOAD_PATH
-        ),
-        dev_jar_download_token_ttl_seconds=(
-            _get_env_int(
-                "DEV_JAR_DOWNLOAD_TOKEN_TTL_SECONDS",
-                DEFAULT_DEV_JAR_DOWNLOAD_TOKEN_TTL_SECONDS,
-            )
-            or DEFAULT_DEV_JAR_DOWNLOAD_TOKEN_TTL_SECONDS
         ),
         dev_jar_announcement_channel_ids=_get_env_int_list(
             "DEV_JAR_ANNOUNCEMENT_CHANNEL_IDS",

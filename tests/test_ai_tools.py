@@ -29,9 +29,6 @@ def _settings():
     )
 
 
-_DEV_JAR = ("dragonminez-2.2.0__abcdef123456.jar", datetime(2026, 9, 28, tzinfo=timezone.utc))
-
-
 def _curseforge():
     return types.SimpleNamespace(last_processed_at=datetime(2026, 9, 15, tzinfo=timezone.utc))
 
@@ -72,18 +69,14 @@ class PatreonStatusToolTests(unittest.IsolatedAsyncioTestCase):
             patch.object(ai_tools, "get_patreon_link", AsyncMock(return_value=link)),
             patch.object(ai_tools, "list_active_grants_for_owner", AsyncMock(return_value=[grant])),
             patch.object(ai_tools, "list_active_gifts_for_beneficiary", AsyncMock(return_value=[])),
-            patch.object(ai_tools, "get_published_dev_jar_file_name", AsyncMock(return_value="dmz.jar")),
-            patch.object(ai_tools, "has_completed_dev_jar_download", AsyncMock(return_value=False)),
         ):
             status = await ai_tools.get_patreon_status("123", _bot_context=bot)
 
         self.assertTrue(status["has_patreon_discord_role"])
-        self.assertTrue(status["can_download_dev_jar"])
         self.assertTrue(status["entitlement_active"])
         self.assertEqual(status["whitelist_entries"], [{"minecraft_username": "Vegeta", "kind": "gift"}])
         self.assertEqual(status["gifts_given"], 1)
-        self.assertFalse(status["downloaded_current_dev_jar"])
-        self.assertEqual(status["current_dev_jar"], "dmz.jar")
+        self.assertNotIn("current_dev_jar", status)
         rendered = repr(status)
         for secret in ("Son Goku", "p-secret", "m-secret", "23999392", "2026-09-01"):
             self.assertNotIn(secret, rendered)
@@ -126,7 +119,6 @@ class KnownIssuesToolTests(unittest.IsolatedAsyncioTestCase):
         with (
             patch.object(ai_tools.GitHubService, "search_issues", AsyncMock(return_value=items)) as search,
             patch.object(ai_tools, "get_curseforge_project_state", AsyncMock(return_value=_curseforge())),
-            patch.object(ai_tools, "get_published_dev_jar_state", AsyncMock(return_value=_DEV_JAR)),
         ):
             result = await ai_tools.search_known_issues("Namek crash", _bot_context=types.SimpleNamespace(settings=_settings()))
 
@@ -137,64 +129,33 @@ class KnownIssuesToolTests(unittest.IsolatedAsyncioTestCase):
                          "updated_at": "2026-09-20", "url": "https://github.com/x/1"}]},
         )
 
-    async def _search(self, items, *, roles=(), curseforge=None, dev_jar=None, release_error=None):
-        member = types.SimpleNamespace(roles=[types.SimpleNamespace(id=role) for role in roles])
-        guild = types.SimpleNamespace(get_member=lambda user_id: member if user_id == 123 else None)
-        bot = types.SimpleNamespace(settings=_settings(), guilds=[guild])
+    async def _search(self, items, *, curseforge=None, release_error=None):
+        bot = types.SimpleNamespace(settings=_settings(), guilds=[])
         curseforge_mock = (
             AsyncMock(side_effect=release_error) if release_error else AsyncMock(return_value=curseforge or _curseforge())
         )
         with (
             patch.object(ai_tools.GitHubService, "search_issues", AsyncMock(return_value=items)),
             patch.object(ai_tools, "get_curseforge_project_state", curseforge_mock),
-            patch.object(ai_tools, "get_published_dev_jar_state", AsyncMock(return_value=dev_jar or _DEV_JAR)),
         ):
             return await ai_tools.search_known_issues("x", discord_user_id="123", _bot_context=bot)
 
-    async def test_patron_sees_dev_jar_fix(self) -> None:
-        for roles in ((10,), (20,)):
-            result = await self._search([_closed("2026-09-25T00:00:00Z")], roles=roles)
-            self.assertEqual(result["issues"][0]["fix"], "in_dev_jar")
-            self.assertEqual(result["issues"][0]["dev_jar_version"], "2.2.0")
-
-    async def test_non_patron_gets_pending_release_without_dev_jar_details(self) -> None:
-        result = await self._search([_closed("2026-09-25T00:00:00Z")], roles=(99,))
-        self.assertEqual(result["issues"][0]["fix"], "pending_release")
-        rendered = repr(result)
-        for leak in ("2.2.0", "dev_jar", "abcdef1", ".jar"):
-            self.assertNotIn(leak, rendered)
-
-    async def test_unknown_member_is_not_patron(self) -> None:
-        result = await self._search([_closed("2026-09-25T00:00:00Z")], roles=(10,))
-        bot = types.SimpleNamespace(settings=_settings(), guilds=[])
-        with (
-            patch.object(ai_tools.GitHubService, "search_issues", AsyncMock(return_value=[_closed("2026-09-25T00:00:00Z")])),
-            patch.object(ai_tools, "get_curseforge_project_state", AsyncMock(return_value=_curseforge())),
-            patch.object(ai_tools, "get_published_dev_jar_state", AsyncMock(return_value=_DEV_JAR)),
-        ):
-            unknown = await ai_tools.search_known_issues("x", discord_user_id="123", _bot_context=bot)
-        self.assertEqual(result["issues"][0]["fix"], "in_dev_jar")
-        self.assertEqual(unknown["issues"][0]["fix"], "pending_release")
-
-    async def test_fix_after_dev_jar_is_pending_even_for_patrons(self) -> None:
-        result = await self._search([_closed("2026-09-29T00:00:00Z")], roles=(10,))
-        self.assertEqual(result["issues"][0]["fix"], "pending_release")
-
-    async def test_fix_in_public_release(self) -> None:
-        for roles in ((10,), ()):
-            result = await self._search([_closed("2026-09-10T00:00:00Z")], roles=roles)
-            self.assertEqual(result["issues"][0]["fix"], "in_public_release")
-            self.assertNotIn("dev_jar_version", result["issues"][0])
+    async def test_fix_before_the_public_release_is_released_else_pending(self) -> None:
+        released = await self._search([_closed("2026-09-10T00:00:00Z")])
+        pending = await self._search([_closed("2026-09-25T00:00:00Z")])
+        self.assertEqual(released["issues"][0]["fix"], "in_public_release")
+        self.assertEqual(pending["issues"][0]["fix"], "pending_release")
+        self.assertNotIn("dev_jar", repr(pending))
 
     async def test_not_planned_and_open_issues(self) -> None:
         not_planned = {**_closed("2026-09-10T00:00:00Z"), "state_reason": "not_planned"}
         open_issue = {"number": 3, "title": "Open", "state": "open", "state_reason": None}
-        result = await self._search([not_planned, open_issue], roles=(10,))
+        result = await self._search([not_planned, open_issue])
         self.assertEqual(result["issues"][0]["fix"], "not_fixed")
         self.assertNotIn("fix", result["issues"][1])
 
     async def test_release_lookup_failure_omits_fix(self) -> None:
-        result = await self._search([_closed("2026-09-10T00:00:00Z")], roles=(10,), release_error=RuntimeError("db"))
+        result = await self._search([_closed("2026-09-10T00:00:00Z")], release_error=RuntimeError("db"))
         self.assertEqual(len(result["issues"]), 1)
         self.assertNotIn("fix", result["issues"][0])
 
@@ -216,21 +177,16 @@ class LatestReleasesToolTests(unittest.IsolatedAsyncioTestCase):
         )
         with (
             patch.object(ai_tools, "get_curseforge_project_state", AsyncMock(return_value=curseforge)),
-            patch.object(ai_tools, "get_published_dev_jar_file_name", AsyncMock(return_value=_DEV_JAR[0])),
             patch.object(ai_tools, "get_patch_notes_state", AsyncMock(return_value=None)),
         ):
             return await ai_tools.get_latest_releases(
                 discord_user_id="123", _bot_context=types.SimpleNamespace(settings=settings, guilds=[guild])
             )
 
-    async def test_dev_jar_only_for_patrons_and_testers(self) -> None:
-        for roles in ((10,), (20,)):
-            result = await self._releases(roles)
-            self.assertEqual(result["current_dev_jar_for_patrons"]["version"], "2.2.0")
-        result = await self._releases((99,))
+    async def test_public_release_and_no_dev_jar(self) -> None:
+        result = await self._releases((10,))
         self.assertEqual(result["latest_public_release"]["file"], "dmz-2.1.jar")
-        for leak in ("2.2.0", "dev_jar", "abcdef1"):
-            self.assertNotIn(leak, repr(result))
+        self.assertNotIn("dev_jar", repr(result))
 
     def test_is_identity_tool(self) -> None:
         self.assertIn("discord_user_id", ai_tools.TOOL_SCHEMAS["get_latest_releases"]["parameters"]["properties"])

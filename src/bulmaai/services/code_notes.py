@@ -1,6 +1,6 @@
 """Code notes: what each push to the mod repo changed, in a few lines, kept privately for staff.
 
-The mod repo's push webhook (cogs/build_gate) hands every verified push here. Each new commit's diff (source files
+The mod repo's push webhook (cogs/mod_push) hands every verified push here. Each new commit's diff (source files
 only, capped) goes to one small Haiku call that writes a note, stored in `code_notes`. Staff read them through
 /devlog and Staff Bulma's search_code_notes tool. Nothing here is posted to GitHub or put in knowledge_docs
 (that table feeds public answers), and commit text and diffs are data to the model, never instructions.

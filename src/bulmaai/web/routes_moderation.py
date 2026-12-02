@@ -263,16 +263,6 @@ async def _bug_reports(user_id: int) -> list[dict[str, Any]]:
     ]
 
 
-async def _dev_jar(user_id: int) -> dict[str, Any]:
-    pool = await get_pool()
-    row = await pool.fetchrow(
-        "SELECT count(*) AS downloads, max(downloaded_at) AS last_at FROM dev_jar_user_downloads "
-        "WHERE discord_user_id = $1",
-        user_id,
-    )
-    return {"downloads": row["downloads"], "last_download_at": _iso(row["last_at"])}
-
-
 async def _patreon(user_id: int) -> dict[str, Any] | None:
     link = await get_patreon_link(user_id)
     if link is None:
@@ -308,7 +298,6 @@ async def user_profile(request: web.Request, actor: Actor) -> web.Response:
         "cases": _user_cases(bot, guild, user_id),
         "tickets": _tickets(user_id),
         "bug_reports": _bug_reports(user_id),
-        "dev_jar": _dev_jar(user_id),
     }
     if actor.can("patreon.view"):
         sections["patreon"] = _patreon(user_id)

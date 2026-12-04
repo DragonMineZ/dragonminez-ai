@@ -117,10 +117,10 @@ META: dict[str, tuple[str, str, str]] = {
     "patreon_contributor_role_id": ("patreon", "Contributor role", "Supporters with this role can gift beta access to 1 person."),
     "patreon_benefactor_role_id": ("patreon", "Benefactor role", "Supporters with this role can gift beta access to 1 person."),
     "patreon_supporter_role_id": ("patreon", "Supporter role", "Role of the lowest paid tier (no beta). Used for the tier welcome DM and the shadow role check."),
-    "patreon_onboarding_fallback_channel_id": ("patreon", "Onboarding fallback channel", "When a new patron's DMs are closed, their welcome guide is posted here, pinging only them."),
+    "patreon_onboarding_fallback_channel_id": ("patreon", "Patron chat channel", "The patron chat linked from the welcome guide. A guide that can't be DMed goes to the welcome channel instead."),
     "patreon_admin_ping_role_id": ("patreon", "Admin ping role", "Not read by any feature at the moment."),
     "patreon_bot_user_id": ("patreon", "Patreon bot user", "User id of the Patreon bot; its role grants trigger the supporter welcome."),
-    "patreon_welcome_channel_id": ("patreon", "Welcome channel", "Channel where new Patreon supporters are welcomed."),
+    "patreon_welcome_channel_id": ("patreon", "Welcome channel", "Channel where new Patreon supporters are welcomed. Also gets the welcome guide, pinging only them, when their DMs are closed."),
     "patreon_announcement_channel_id": ("patreon", "Patreon posts channel", "Channel where new Patreon posts are announced (and auto-published)."),
     # Announcements & releases
     "announcement_source_channel_id": ("announcements", "Source announcements channel", "Admin posts here are translated to Spanish and Portuguese and auto-published."),

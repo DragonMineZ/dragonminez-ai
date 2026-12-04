@@ -306,7 +306,7 @@ class PatreonAnnouncementsCog(ReloadableCog):
                 )
 
         language = user_language(member, settings, client=self.bot)
-        fallback_id = settings.patreon_onboarding_fallback_channel_id
+        patron_chat_id = settings.patreon_onboarding_fallback_channel_id
 
         def onboarding(*, mention: bool = False) -> discord.ui.DesignerView:
             return welcome_card(
@@ -315,7 +315,7 @@ class PatreonAnnouncementsCog(ReloadableCog):
                 tier=tier,
                 kind=kind,
                 language=language,
-                chat_channel_id=fallback_id,
+                chat_channel_id=patron_chat_id,
                 downloads_channel_id=settings.dev_jar_download_channel_id,
                 mention=mention,
             )
@@ -327,11 +327,11 @@ class PatreonAnnouncementsCog(ReloadableCog):
             logger.info("Could not DM Patreon welcome message to user %s", member.id)
         except Exception:
             logger.exception("Failed to DM Patreon welcome message to user %s", member.id)
-        fallback = await self._resolve_channel(fallback_id)
+        fallback = await self._resolve_channel(settings.patreon_welcome_channel_id)
         if fallback is None:
             return
         try:
-            # DMs closed: the guide goes in the patron chat instead, pinging only this member.
+            # DMs closed: the guide goes in the welcome channel instead, saying why and pinging only this member.
             await fallback.send(
                 view=onboarding(mention=True),
                 allowed_mentions=discord.AllowedMentions(users=[member], everyone=False, roles=False),

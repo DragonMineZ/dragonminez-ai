@@ -113,7 +113,7 @@ class PatreonWelcomeCardTests(unittest.IsolatedAsyncioTestCase):  # py-cord view
     async def test_contributor_card_walks_through_beta(self) -> None:
         view = _card("contributor")
         card_text = text(view)
-        for expected in ("/patreon beta-access", f"<#{DOWNLOADS}>", "/patreon gift", "once per build"):
+        for expected in ("/patreon beta-access", f"<#{DOWNLOADS}>", "/patreon gift", "staff upload the builds"):
             self.assertIn(expected, card_text)
         self.assertNotIn("Claim a perk", card_text)
         self.assertEqual(
@@ -143,18 +143,22 @@ class PatreonWelcomeCardTests(unittest.IsolatedAsyncioTestCase):  # py-cord view
 
 
 class PatreonWelcomeSendTests(unittest.IsolatedAsyncioTestCase):
-    async def test_closed_dms_post_the_guide_in_the_patron_chat_pinging_only_the_member(self) -> None:
-        cog = _cog()
+    async def test_closed_dms_post_the_guide_in_the_welcome_channel_pinging_only_the_member(self) -> None:
+        cog = _cog(_settings(patreon_welcome_channel_id=55))
         chat = SimpleNamespace(send=AsyncMock())
-        cog._resolve_channel = AsyncMock(side_effect=lambda channel_id: chat if channel_id == CHAT else None)
+        welcome = SimpleNamespace(send=AsyncMock())
+        cog._resolve_channel = AsyncMock(side_effect=lambda channel_id: {CHAT: chat, 55: welcome}.get(channel_id))
         member = _fake_member()
         member.send = AsyncMock(side_effect=discord.Forbidden(MagicMock(status=403), "closed"))
 
         await cog._send_patreon_welcome(member, _role(), tier="contributor", kind="new")
 
-        chat.send.assert_awaited_once()
-        fallback = chat.send.await_args.kwargs
+        chat.send.assert_not_awaited()
+        self.assertEqual(welcome.send.await_count, 2)
+        fallback = welcome.send.await_args.kwargs
         self.assertIn("<@42>", text(fallback["view"]))
+        self.assertIn("couldn't DM you", text(fallback["view"]))
+        self.assertIn(f"<#{CHAT}>", text(fallback["view"]))
         mentions = fallback["allowed_mentions"]
         self.assertEqual([u.id for u in mentions.users], [42])
         self.assertFalse(mentions.everyone)

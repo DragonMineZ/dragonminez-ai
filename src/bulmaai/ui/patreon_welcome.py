@@ -43,8 +43,7 @@ TEXT = table({
         "step_verify": "**Get beta access:** press **{verify}** below, or run "
         "`/patreon beta-access username:<your Minecraft username>` in the server. You sign in with Patreon once and "
         "your username is whitelisted automatically.",
-        "step_download": "**Download:** builds are posted in {downloads}. Press **Get download link** under one; "
-        "each link works once per build.",
+        "step_download": "**Download:** staff upload the builds in {downloads}; grab the newest one there.",
         "step_gift": "**Gift a friend:** `/patreon gift username:<their Minecraft username> recipient:@friend`.",
         "step_perks": "**Claim your perks:** open a ticket, pick **Patreon & Beta Access**, then **🎨 Claim a perk**. "
         "Each perk is claimed once and stays yours.",
@@ -52,6 +51,7 @@ TEXT = table({
         "the_chat": "the patron chat",
         "the_downloads": "the downloads channel",
         "footer": "-# DragonMineZ Patreon",
+        "dm_failed": "-# I couldn't DM you (your DMs are closed), so I'm posting your guide here instead.",
         "verify": "Verify & Get Beta Access",
         "downloads": "Open Downloads Channel",
         "lost_head": "## Your Patreon role was removed",
@@ -90,8 +90,7 @@ TEXT = table({
         "step_verify": "**Obtén el acceso beta:** presiona **{verify}** abajo, o usa "
         "`/patreon beta-access username:<tu usuario de Minecraft>` en el servidor. Inicias sesión con Patreon una "
         "sola vez y tu usuario entra a la whitelist automáticamente.",
-        "step_download": "**Descarga:** las builds se publican en {downloads}. Presiona **Get download link** debajo "
-        "de una; cada enlace funciona una vez por build.",
+        "step_download": "**Descarga:** el staff sube las builds en {downloads}; descarga la más reciente de ahí.",
         "step_gift": "**Regala el acceso beta:** `/patreon gift username:<su usuario de Minecraft> recipient:@persona`.",
         "step_perks": "**Pide tus recompensas:** abre un ticket, elige **Patreon & Beta Access** y luego **🎨 Claim a "
         "perk**. Cada recompensa se pide una vez y es tuya para siempre.",
@@ -99,6 +98,7 @@ TEXT = table({
         "the_chat": "el chat de patrons",
         "the_downloads": "el canal de descargas",
         "footer": "-# DragonMineZ Patreon",
+        "dm_failed": "-# No pude enviarte un MD (los tienes cerrados), así que dejo tu guía aquí.",
         "verify": "Verificar y obtener acceso beta",
         "downloads": "Abrir canal de descargas",
         "lost_head": "## Se quitó tu rol de Patreon",
@@ -135,8 +135,7 @@ TEXT = table({
         "step_verify": "**Pegue o acesso beta:** aperte **{verify}** abaixo, ou use "
         "`/patreon beta-access username:<seu usuário do Minecraft>` no servidor. Você entra com o Patreon uma vez só "
         "e seu usuário vai para a whitelist automaticamente.",
-        "step_download": "**Download:** as builds são postadas em {downloads}. Aperte **Get download link** embaixo "
-        "de uma; cada link funciona uma vez por build.",
+        "step_download": "**Download:** a staff envia as builds em {downloads}; pegue a mais recente de lá.",
         "step_gift": "**Presenteie um amigo:** `/patreon gift username:<usuário do Minecraft dele> recipient:@amigo`.",
         "step_perks": "**Pegue suas recompensas:** abra um ticket, escolha **Patreon & Beta Access** e depois "
         "**🎨 Claim a perk**. Cada recompensa é pedida uma vez e fica sua.",
@@ -144,6 +143,7 @@ TEXT = table({
         "the_chat": "o chat dos patrons",
         "the_downloads": "o canal de downloads",
         "footer": "-# DragonMineZ Patreon",
+        "dm_failed": "-# Não consegui te mandar DM (suas DMs estão fechadas), então deixei seu guia aqui.",
         "verify": "Verificar e pegar acesso beta",
         "downloads": "Abrir canal de downloads",
         "lost_head": "## Seu cargo do Patreon foi removido",
@@ -197,7 +197,7 @@ def welcome_card(
             downloads_label=t(TEXT, "downloads", language),
         )
     return card(
-        f"<@{member.id}>" if mention else None,
+        f"<@{member.id}>\n{t(TEXT, 'dm_failed', language)}" if mention else None,
         head(
             f"{t(TEXT, f'head_{kind}', language, **values)}\n{t(TEXT, f'intro_{kind}', language, **values)}",
             member.display_avatar.url,

@@ -214,13 +214,40 @@
     return card;
   }
 
+  // Raw allowed_betatesters.txt: what downloads.dragonminez.com/beta-access/allowed.txt serves to the mod.
+  function whitelistCard() {
+    const card = h("div", { class: "card" });
+    const body = h("pre", { class: "mono small" });
+    const load = async () => { body.textContent = (await api("/api/patreon/whitelist")).text || t("(empty)"); };
+    const head = h("div", { class: "row spread" }, h("h2", {}, t("Whitelist file")));
+    if (can("patreon.manage")) {
+      const nick = h("input", { type: "text", placeholder: t("Minecraft username"), maxlength: "16", size: "20", "aria-label": t("Minecraft username") });
+      const edit = (action, button) => run(button, async () => {
+        const name = nick.value.trim();
+        await api("/api/patreon/whitelist", { method: "POST", body: { action, minecraft_username: name } });
+        toast(action === "add" ? t("Added {name}", { name }) : t("Removed {name}", { name }));
+        nick.value = "";
+        await load();
+      });
+      const add = h("button", { class: "btn small primary", type: "submit" }, t("Add"));
+      const remove = h("button", { class: "btn small danger", type: "button" }, t("Remove"));
+      const form = h("form", { class: "row" }, nick, add, remove);
+      form.addEventListener("submit", (e) => { e.preventDefault(); edit("add", add); });
+      remove.addEventListener("click", () => edit("remove", remove));
+      head.append(form);
+    }
+    card.append(head, h("p", { class: "muted small" }, t("Names added here sit above the auto-added section, so Patreon expiry never removes them. The mod sees changes on the next join.")), body);
+    run(null, load);
+    return card;
+  }
+
   // ---- List view -------------------------------------------------------------------------------
 
   async function renderList(view) {
     const grantsCard = h("div", { class: "card" });
     const linksCard = h("div", { class: "card" });
     const diffCard = h("div", { class: "card" });
-    view.append(h("h1", {}, t("Patreon & beta whitelist")), diffCard, grantsCard, linksCard);
+    view.append(h("h1", {}, t("Patreon & beta whitelist")), whitelistCard(), diffCard, grantsCard, linksCard);
     api("/api/patreon/role-diffs").then((data) => diffCard.replaceWith(roleDiffCard(data)), () => diffCard.remove());
     const loadGrants = searchableList(grantsCard, {
       title: t("Whitelist grants"),
@@ -249,6 +276,11 @@
   }
 
   i18n({
+    "Whitelist file": "Archivo de la whitelist",
+    "(empty)": "(vacío)",
+    "Added {name}": "Añadido {name}",
+    "Removed {name}": "Quitado {name}",
+    "Names added here sit above the auto-added section, so Patreon expiry never removes them. The mod sees changes on the next join.": "Los nombres añadidos aquí van encima de la sección automática, así que el vencimiento de Patreon nunca los quita. El mod ve los cambios en la siguiente entrada.",
     "Patron role shadow check": "Revisión sombra del rol de patrocinador",
     "Read-only: compares who Patreon entitles with who holds the patron role. Nothing is changed.": "Solo lectura: compara quién tiene derecho en Patreon con quién tiene el rol. No se cambia nada.",
     "No snapshot yet.": "Aún no hay registro.",

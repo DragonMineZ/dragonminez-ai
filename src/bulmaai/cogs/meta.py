@@ -27,6 +27,7 @@ ACCESS: dict[str, int] = {
     "aisupport": Tier.HELPER,
     "support-report": Tier.HELPER,
     "patreon unlink": Tier.HELPER,
+    "patreon whitelist": Tier.ADMIN,
     **dict.fromkeys(("ban", "softban", "unban", "purge", "lock", "unlock", "slowmode", "lockdown", "raidmode"), Tier.MODERATOR),
     "database": BRUNO,
     "log-corpus": BRUNO,

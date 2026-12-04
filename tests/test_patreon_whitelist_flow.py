@@ -1713,3 +1713,21 @@ class AllowedListRouteTests(unittest.TestCase):
         cog.gh.get_whitelist_file = AsyncMock(side_effect=RuntimeError("down"))
         served = self._serve(cog)
         self.assertEqual(served.body, b"Steve\nAlex\n")
+
+
+def test_staff_whitelist_mutates_keep_admin_names_above_auto_header():
+    from bulmaai.cogs.patreon_whitelist_flow import (
+        AUTO_SECTION_HEADER,
+        _remove_nicknames_mutate,
+        _staff_add_mutate,
+        _staff_remove_mutate,
+    )
+
+    lines = ["Dev", AUTO_SECTION_HEADER, "Patron"]
+    added = _staff_add_mutate("NewAdmin")(lines)
+    assert added == ["Dev", "NewAdmin", AUTO_SECTION_HEADER, "Patron"]
+    assert _staff_add_mutate("newadmin")(added) is None
+    assert _remove_nicknames_mutate({"newadmin"})(added) is None
+    assert _staff_add_mutate("A_b")(["Patron"]) == ["A_b", AUTO_SECTION_HEADER, "Patron"]
+    assert _staff_remove_mutate("newadmin")(added) == lines
+    assert _staff_remove_mutate("ghost")(lines) is None

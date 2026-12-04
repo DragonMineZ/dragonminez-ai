@@ -358,3 +358,45 @@ async def revoke_access(request: web.Request, actor: Actor) -> web.Response:
     if not github_ok:
         raise api_error(502, "The GitHub whitelist update failed, so the grants are still active. Check the bot logs and retry.")
     return web.json_response({"ok": True, "revoked": usernames})
+
+
+@routes.get("/api/patreon/whitelist")
+@requires("patreon.view")
+async def whitelist_file(request: web.Request, actor: Actor) -> web.Response:
+    cog = _flow_cog(request)
+    try:
+        text, _ = await cog.gh.get_whitelist_file(ref=cog.gh.base_branch)
+    except Exception:
+        log.exception("Admin panel whitelist read failed")
+        raise api_error(502, "Couldn't read the whitelist file from GitHub.")
+    return web.json_response({"text": text})
+
+
+@routes.post("/api/patreon/whitelist")
+@requires("patreon.manage")
+async def edit_whitelist(request: web.Request, actor: Actor) -> web.Response:
+    """Add/remove a bare name, no Discord member or grant row. Adds land above the auto header, so the sync keeps them."""
+    cog = _flow_cog(request)
+    payload = await read_json(request)
+    action = payload.get("action")
+    nickname = str(payload.get("minecraft_username") or "").strip()
+    if action not in ("add", "remove"):
+        raise api_error(400, "action must be add or remove.")
+    if not MC_NAME_RE.match(nickname):
+        raise api_error(400, "Minecraft username must be 3-16 letters, numbers, or underscores.")
+    try:
+        commit_url = await cog.edit_whitelist(action, nickname, f"{actor.member} (panel)")
+    except Exception:
+        log.exception("Admin panel whitelist %s failed for %s", action, nickname)
+        raise api_error(502, "The GitHub whitelist update failed, check the bot logs.")
+    if commit_url is None:
+        raise api_error(409, f"{nickname} is already in the file." if action == "add" else f"{nickname} isn't in the file.")
+    await audit(actor, f"patreon.whitelist.{action}", nickname, commit_url=commit_url)
+    try:
+        await cog._log_staff_info(
+            f"<@{actor.id}> {'added' if action == 'add' else 'removed'} `{nickname}` on the beta whitelist from the admin panel.\n"
+            f"-# [GitHub commit](<{commit_url}>)"
+        )
+    except Exception:
+        log.exception("Failed to post admin panel whitelist edit to the Patreon staff channel")
+    return web.json_response({"ok": True, "commit_url": commit_url})

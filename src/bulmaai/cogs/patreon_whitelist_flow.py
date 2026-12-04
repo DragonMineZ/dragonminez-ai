@@ -173,6 +173,31 @@ def _remove_nicknames_mutate(keys: set[str]):
     return mutate
 
 
+def _staff_add_mutate(nickname: str):
+    """Admin adds go above the auto-added header, so the Patreon sync never removes them."""
+    key = nickname.casefold()
+
+    def mutate(lines: list[str]) -> list[str] | None:
+        if any(line.casefold() == key for line in lines):
+            return None
+        header = next((i for i, line in enumerate(lines) if line.casefold().startswith(AUTO_SECTION_HEADER.casefold())), None)
+        if header is None:
+            return [nickname, AUTO_SECTION_HEADER, *lines]
+        return [*lines[:header], nickname, *lines[header:]]
+
+    return mutate
+
+
+def _staff_remove_mutate(nickname: str):
+    key = nickname.casefold()
+
+    def mutate(lines: list[str]) -> list[str] | None:
+        updated = [line for line in lines if line.casefold() != key]
+        return None if updated == lines else updated
+
+    return mutate
+
+
 def _active_self_grant(grants: list[PatreonGrant], member_id: int) -> PatreonGrant | None:
     for grant in grants:
         if (
@@ -208,6 +233,12 @@ TEXT = table({
         "If you're a Patron, connect your Patreon account to Discord first so the role is granted automatically — "
         "otherwise this link won't activate your beta access: {url}\n\n"
         "If you've already done that and are still missing the role, you can proceed with linking below.",
+        "wl_admin_only": "Only server admins can edit the beta whitelist.",
+        "wl_bad_name": "`{name}` is not a valid Minecraft username (3-16 letters, numbers or underscores).",
+        "wl_added": "Added `{name}` to the beta whitelist. [GitHub commit](<{url}>)",
+        "wl_removed": "Removed `{name}` from the beta whitelist. [GitHub commit](<{url}>)",
+        "wl_already": "`{name}` is already on the beta whitelist.",
+        "wl_missing": "`{name}` is not on the beta whitelist.",
         "staff_only": "Only staff can unlink Patreon accounts.",
         "github_failed": "The GitHub whitelist update failed, so nothing was changed. Try again in a bit.",
         "nothing_to_unlink": "<@{user}> has no Patreon link or beta access to remove.",
@@ -258,6 +289,12 @@ TEXT = table({
         "Si eres Patron, primero conecta tu cuenta de Patreon a Discord para que el rol se te dé automáticamente; "
         "si no, este enlace no va a activar tu acceso beta: {url}\n\n"
         "Si ya lo hiciste y aún te falta el rol, puedes seguir con el enlace de abajo.",
+        "wl_admin_only": "Solo los admins del servidor pueden editar la whitelist beta.",
+        "wl_bad_name": "`{name}` no es un nombre de Minecraft válido (3-16 letras, números o guiones bajos).",
+        "wl_added": "Añadí `{name}` a la whitelist beta. [Commit en GitHub](<{url}>)",
+        "wl_removed": "Quité `{name}` de la whitelist beta. [Commit en GitHub](<{url}>)",
+        "wl_already": "`{name}` ya está en la whitelist beta.",
+        "wl_missing": "`{name}` no está en la whitelist beta.",
         "staff_only": "Solo el staff puede desvincular cuentas de Patreon.",
         "github_failed": "Falló la actualización de la whitelist en GitHub, así que no se cambió nada. "
         "Inténtalo de nuevo en un rato.",
@@ -312,6 +349,12 @@ TEXT = table({
         "Se você é Patron, conecte primeiro sua conta do Patreon ao Discord para receber o cargo automaticamente; "
         "senão este link não vai ativar seu acesso beta: {url}\n\n"
         "Se você já fez isso e ainda está sem o cargo, pode continuar com o link abaixo.",
+        "wl_admin_only": "Só os admins do servidor podem editar a whitelist beta.",
+        "wl_bad_name": "`{name}` não é um nome de Minecraft válido (3-16 letras, números ou underscores).",
+        "wl_added": "Adicionei `{name}` à whitelist beta. [Commit no GitHub](<{url}>)",
+        "wl_removed": "Removi `{name}` da whitelist beta. [Commit no GitHub](<{url}>)",
+        "wl_already": "`{name}` já está na whitelist beta.",
+        "wl_missing": "`{name}` não está na whitelist beta.",
         "staff_only": "Só a staff pode desvincular contas do Patreon.",
         "github_failed": "A atualização da whitelist no GitHub falhou, então nada foi alterado. "
         "Tente de novo daqui a pouco.",
@@ -373,6 +416,10 @@ DESC = table({
         "edit-gift.username": "New Minecraft username for the gift (optional)",
         "unlink": "Staff: unlink a member's Patreon and remove the beta access it gave",
         "unlink.member": "The member to unlink (works even if they left)",
+        "whitelist": "Admin: add or remove names on the beta whitelist",
+        "whitelist-add": "Admin: add a Minecraft username to the beta whitelist",
+        "whitelist-remove": "Admin: remove a Minecraft username from the beta whitelist",
+        "whitelist.player": "Minecraft username",
     },
     "es": {
         "patreon": "Acceso beta de Patreon",
@@ -388,6 +435,10 @@ DESC = table({
         "edit-gift.username": "Nuevo nombre de Minecraft para el regalo (opcional)",
         "unlink": "Staff: desvincula el Patreon de un miembro y quita el acceso beta que dio",
         "unlink.member": "El miembro a desvincular (funciona aunque se haya ido)",
+        "whitelist": "Admin: añade o quita nombres de la whitelist beta",
+        "whitelist-add": "Admin: añade un nombre de Minecraft a la whitelist beta",
+        "whitelist-remove": "Admin: quita un nombre de Minecraft de la whitelist beta",
+        "whitelist.player": "Nombre de Minecraft",
     },
     "pt": {
         "patreon": "Acesso beta do Patreon",
@@ -403,6 +454,10 @@ DESC = table({
         "edit-gift.username": "Novo nome de Minecraft para o presente (opcional)",
         "unlink": "Staff: desvincula o Patreon de um membro e remove o acesso beta que ele deu",
         "unlink.member": "O membro a desvincular (funciona mesmo se ele saiu)",
+        "whitelist": "Admin: adicione ou remova nomes da whitelist beta",
+        "whitelist-add": "Admin: adicione um nome de Minecraft à whitelist beta",
+        "whitelist-remove": "Admin: remova um nome de Minecraft da whitelist beta",
+        "whitelist.player": "Nome de Minecraft",
     },
 })
 
@@ -539,6 +594,18 @@ class PatreonWhitelistFlowCog(ReloadableCog):
     @discord.option("member", discord.User, **described(DESC, "unlink.member"), required=True)
     async def unlink_patreon(self, ctx: discord.ApplicationContext, member: discord.User) -> None:
         await self._handle_unlink_command(ctx, member)
+
+    whitelist = patreon.create_subgroup("whitelist", **described(DESC, "whitelist"))
+
+    @whitelist.command(name="add", **described(DESC, "whitelist-add"))
+    @discord.option("player", **described(DESC, "whitelist.player"), required=True)
+    async def whitelist_add(self, ctx: discord.ApplicationContext, player: str) -> None:
+        await self._handle_whitelist_command(ctx, "add", player)
+
+    @whitelist.command(name="remove", **described(DESC, "whitelist-remove"))
+    @discord.option("player", **described(DESC, "whitelist.player"), required=True)
+    async def whitelist_remove(self, ctx: discord.ApplicationContext, player: str) -> None:
+        await self._handle_whitelist_command(ctx, "remove", player)
 
     async def on_startup(self) -> None:
         self._register_patreon_routes()
@@ -970,6 +1037,38 @@ class PatreonWhitelistFlowCog(ReloadableCog):
         if not has_patreon_access_role(member, settings=self.bot.settings):
             await followup.send(t(TEXT, "heads_up", language, url=_HOW_TO_ROLE), ephemeral=True)
         await self._send_patreon_oauth_prompt(member, followup, ephemeral=True, language=language)
+
+    async def edit_whitelist(self, action: str, nickname: str, actor: str) -> str | None:
+        """Admin add/remove of a whitelist line. Returns the commit URL, None when nothing changed."""
+        if action == "add":
+            return await self._commit_whitelist(_staff_add_mutate(nickname), f"Add beta tester: {nickname} (by {actor})")
+        return await self._commit_whitelist(_staff_remove_mutate(nickname), f"Remove beta tester: {nickname} (by {actor})")
+
+    async def _handle_whitelist_command(self, ctx: discord.ApplicationContext, action: str, player: str) -> None:
+        await ctx.defer(ephemeral=True)
+        settings = self.bot.settings
+        author = ctx.author
+        language = reader_language(ctx, settings)
+        perms = getattr(author, "guild_permissions", None)
+        if not isinstance(author, discord.Member) or not in_main_guild(author, settings) or not getattr(perms, "administrator", False):
+            await ctx.followup.send(t(TEXT, "wl_admin_only", language), ephemeral=True)
+            return
+        name = player.strip()
+        if not MC_NAME_RE.match(name):
+            await ctx.followup.send(t(TEXT, "wl_bad_name", language, name=name[:32]), ephemeral=True)
+            return
+        try:
+            url = await self.edit_whitelist(action, name, str(author))
+        except Exception:
+            log.exception("Admin whitelist %s failed for %s", action, name)
+            await ctx.followup.send(t(TEXT, "github_failed", language), ephemeral=True)
+            return
+        if url is None:
+            await ctx.followup.send(t(TEXT, "wl_already" if action == "add" else "wl_missing", language, name=name), ephemeral=True)
+            return
+        done = "wl_added" if action == "add" else "wl_removed"
+        await self._log_staff_info(f"{author.mention} ran `/patreon whitelist {action} {name}`.\n-# [GitHub commit](<{url}>)")
+        await ctx.followup.send(t(TEXT, done, language, name=name, url=url), ephemeral=True)
 
     async def _handle_unlink_command(self, ctx: discord.ApplicationContext, user: discord.abc.User) -> None:
         """Staff unlink: drops the Patreon link plus the owner's self grant and every gift they handed out.

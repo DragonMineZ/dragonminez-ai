@@ -23,6 +23,7 @@ BulmaAI is the official Discord bot for the [DragonMineZ](https://github.com/Dra
 | `/patreon link` | Link your Patreon account. |
 | `/patreon gift` | Give your beta access slot to another member. |
 | `/patreon edit-gift` | Move a gift to someone else or change its Minecraft username. |
+| `/patreon whitelist add/remove` | Discord admins only: edit the beta whitelist by Minecraft name. |
 | *Ask Bulma* | Right-click a message → Apps → **Ask Bulma** to get help with it (a crash log, an error, a question). |
 | *Report message* | Right-click a message → Apps → **Report message** to flag it to the staff team. |
 | *Translate* | Right-click a message → Apps → **Translate** to read it in English, Spanish or Portuguese (only you see it). |

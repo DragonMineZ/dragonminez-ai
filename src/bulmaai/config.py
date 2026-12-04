@@ -81,6 +81,7 @@ DEFAULT_INITIAL_EXTENSIONS: Sequence[str] = (
     "bulmaai.cogs.patreon_announcements",
     "bulmaai.cogs.patreon_members",
     "bulmaai.cogs.curseforge_updates",
+    "bulmaai.cogs.social_feed",
     "bulmaai.cogs.mod_push",
     "bulmaai.cogs.patch_notes_updates",
     "bulmaai.cogs.bug_reports",
@@ -222,6 +223,7 @@ DEFAULT_CURSEFORGE_PROJECT_ID = 1136088
 DEFAULT_CURSEFORGE_PROJECT_SLUG = "minecraft/mc-mods/dragonminez"
 DEFAULT_CURSEFORGE_ANNOUNCEMENT_CHANNEL_ID = DEFAULT_RELEASES_CHANNEL_ID
 DEFAULT_CURSEFORGE_POLL_MINUTES = 15
+DEFAULT_SOCIAL_FEED_POLL_MINUTES = 10
 DEFAULT_DISCORD_LOG_FORWARDING_ENABLED = True
 DEFAULT_DISCORD_LOG_MIN_LEVEL = "WARNING"
 # Hot-reloadable updates on origin are tested and applied on their own; full restarts still wait for Bruno.
@@ -411,6 +413,10 @@ class Settings:
     curseforge_project_slug: str
     curseforge_announcement_channel_id: int | None
     curseforge_poll_minutes: int
+    social_feed_urls: Sequence[str]
+    social_feed_channel_id: int | None
+    social_feed_role_id: int | None
+    social_feed_poll_minutes: int
     discord_log_forwarding_enabled: bool
     discord_log_min_level: str
     self_update_auto_apply: bool
@@ -906,6 +912,13 @@ def _build_settings_from_env() -> Settings:
         curseforge_poll_minutes=(
             _get_env_int("CURSEFORGE_POLL_MINUTES", DEFAULT_CURSEFORGE_POLL_MINUTES)
             or DEFAULT_CURSEFORGE_POLL_MINUTES
+        ),
+        social_feed_urls=_get_env_str_list("SOCIAL_FEED_URLS", ()),
+        social_feed_channel_id=_get_env_int("SOCIAL_FEED_CHANNEL_ID"),
+        social_feed_role_id=_get_env_int("SOCIAL_FEED_ROLE_ID"),
+        social_feed_poll_minutes=(
+            _get_env_int("SOCIAL_FEED_POLL_MINUTES", DEFAULT_SOCIAL_FEED_POLL_MINUTES)
+            or DEFAULT_SOCIAL_FEED_POLL_MINUTES
         ),
         discord_log_forwarding_enabled=_get_env_bool(
             "DISCORD_LOG_FORWARDING_ENABLED",

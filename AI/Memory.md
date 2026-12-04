@@ -6,6 +6,7 @@ Lasting decisions and prohibitions. This is not a changelog or task log: record 
 
 - The client default is `bot.SAFE_MENTIONS`: nobody gets pinged.
 - The bot pings only the person it is answering, in tickets too: the first card of Bulma's answer in a ticket starts with a `<@requester>` line sent with `users=[that id]` only; later cards and edits never ping (Bruno, 2026-11-12). Only admins can ping anyone else (panel announcer, ADMIN tier).
+- The social feed pings its opt-in role `social_feed_role_id` on each reposted post (Bruno, 2026-12-04); nothing else.
 - Every intended ping passes explicit ID lists (`users=[obj]`, `roles=[obj]`), never bare `True`. py-cord's `AllowedMentions(users=True)` leaves everyone/roles truthy.
 - Bot-written text that names @everyone/@here goes in code spans.
 - AI output passes `services/ai_guard.screen_reply`. AI replies may link only our own pages (`ai_guard.AI_LINK_PREFIXES` plus the wiki host).

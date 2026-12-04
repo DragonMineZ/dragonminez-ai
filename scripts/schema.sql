@@ -936,3 +936,10 @@ CREATE TABLE IF NOT EXISTS notion_posts (
     created_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
 );
+
+CREATE TABLE IF NOT EXISTS social_feed_seen (
+    feed_url TEXT NOT NULL,
+    entry_id TEXT NOT NULL,
+    seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (feed_url, entry_id)
+);

@@ -319,10 +319,12 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
     def test_closed_row_toggle_shows_the_auto_close_state(self):
         off = views.closed_row("https://t/x").get_item(views.AUTOCLOSE_BUTTON_ID)
         on = views.closed_row("https://t/x", auto_close=True).get_item(views.AUTOCLOSE_BUTTON_ID)
-        self.assertEqual((off.label, str(off.emoji), off.style), ("Auto-close: Off", "⏱️", discord.ButtonStyle.secondary))
-        self.assertEqual((on.label, str(on.emoji), on.style), ("Auto-close: On", "⏱️", discord.ButtonStyle.success))
+        self.assertEqual((off.label, str(off.emoji), off.style), ("Auto-close", "⏱️", discord.ButtonStyle.success))
+        self.assertEqual(
+            (on.label, str(on.emoji), on.style), ("Keep (cancel auto-close)", "📌", discord.ButtonStyle.secondary)
+        )
         row = views.closed_row("https://t/x")
-        self.assertEqual([b.label for b in row.children], ["Transcript", "Auto-close: Off", "Re-Open", "Delete"])
+        self.assertEqual([b.label for b in row.children], ["Transcript", "Auto-close", "Re-Open", "Delete"])
 
     async def test_closed_card_shows_the_deadline_only_when_auto_close_is_on(self):
         when = datetime(2099, 1, 1, tzinfo=timezone.utc)
@@ -331,10 +333,10 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Closed by <@5>.", texts(on))
         self.assertIn("**Reason** ✅ Solved.", texts(on))
         self.assertIn(f"-# 🗑️ Deletes <t:{int(when.timestamp())}:R> unless re-opened.", texts(on))
-        self.assertEqual(on.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: On")
+        self.assertEqual(on.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Keep (cancel auto-close)")
         off = views.closed_view(None, None)
         self.assertNotIn("Deletes", texts(off))
-        self.assertEqual(off.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: Off")
+        self.assertEqual(off.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close")
 
     async def test_welcome_card_shows_the_request_apart_and_warns_about_pings(self):
         opened = datetime(2026, 1, 1, tzinfo=timezone.utc)
@@ -439,11 +441,14 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(view.get_item(views.ACTIONS_ID).children[0].label, "Cerrar")
 
     async def test_member_dms_are_in_the_ticket_language(self):
-        channel = SimpleNamespace(guild=SimpleNamespace(icon=None), jump_url="https://discord.com/channels/1/900")
+        channel = SimpleNamespace(
+            guild=SimpleNamespace(icon=None), jump_url="https://discord.com/channels/1/900", mention="<#900>"
+        )
         later = datetime(2099, 1, 1, tzinfo=timezone.utc)
         cases = (
             (views.dm_created(42, views.CATEGORIES["bug"], channel, "es"), "Tu ticket ha sido creado", "Abrir ticket"),
             (views.dm_transcript(42, channel.guild, "https://t/x", None, "pt"), "Aqui está a transcrição", "Ver transcrição"),
+            (views.dm_transcript(42, channel.guild, "https://t/x", None, "es", "solved"), "**Estado:** ✅ Resuelto", "Ver transcripción"),
             (views.dm_solved(42, channel.guild, "https://t/x", None, later, "es"), "se eliminará", "Ver transcripción"),
             (views.dm_reminder(42, channel, "es"), "⏰ Ticket #0042: tu ticket espera tu respuesta", "Abrir ticket"),
         )
@@ -692,7 +697,10 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         ):
             ticket = await cog.close_ticket(channel, closer_id=STAFF_ID, reason="done")
         self.assertEqual(ticket.ticket_id, 42)
-        closed.assert_awaited_once_with(900, closed_by=STAFF_ID, reason="done", delete_at=None)
+        self.assertEqual(closed.await_args.args, (900,))
+        delete_at = closed.await_args.kwargs.pop("delete_at")  # auto-close is on by default
+        self.assertAlmostEqual((delete_at - datetime.now(timezone.utc)).total_seconds(), 3600, delta=60)
+        self.assertEqual(closed.await_args.kwargs, {"closed_by": STAFF_ID, "reason": "done"})
         ai_cog.ticket_closed.assert_awaited_once_with(900)
         edits = [call.kwargs for call in channel.edit.await_args_list]
         self.assertNotIn(owner, edits[0]["overwrites"])  # staff only from here on
@@ -702,7 +710,7 @@ class LifecycleTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<@200>", texts(sent))
         self.assertEqual(custom_ids(sent), CLOSED_IDS)
         self.assertIn("**Reason** done", texts(sent))
-        self.assertEqual(sent.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: Off")
+        self.assertEqual(sent.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close")
         saving = next(item for item in walk(sent) if getattr(item, "custom_id", None) == "ticket_btn_transcript")
         self.assertEqual((saving.label, saving.disabled), ("Saving transcript…", True))
         # every close archives, and the archive updates the card it just posted
@@ -1171,7 +1179,7 @@ class InteractionGateTests(unittest.IsolatedAsyncioTestCase):
             self.busy_row(interaction),
             {
                 views.TRANSCRIPT_BUTTON_ID: (v2.WORKING, True),
-                views.AUTOCLOSE_BUTTON_ID: ("Auto-close: Off", True),
+                views.AUTOCLOSE_BUTTON_ID: ("Auto-close", True),
                 views.REOPEN_BUTTON_ID: ("Re-Open", True),
                 views.DELETE_BUTTON_ID: ("Delete", True),
             },
@@ -1370,8 +1378,8 @@ class AnswerNewTicketTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.cog._ticket_owners[900], OWNER_ID)
         self.assertIn("requester: Steve roles staff (roles: patron; Discord roles: none)", kwargs["context_lines"])
         self.cog._send_messages_with_typing.assert_awaited_once_with(
-            self.channel, ["Try updating."], ai_answer=True, ask=None, requester_id=OWNER_ID, language="en"
-        )
+            self.channel, ["Try updating."], ai_answer=True, ask=None, requester_id=OWNER_ID, language="en", ping=False
+        )  # the opening DM (or the welcome card's fallback ping) already brought them here
         self.cog._mark_ticket_escalated.assert_not_called()
         self.noted.assert_awaited_once_with(900, 9)  # our answer starts the owner's reply countdown
 
@@ -1444,7 +1452,7 @@ class BusyCardTests(unittest.IsolatedAsyncioTestCase):
         card.add_item(views.closed_row("https://tickets.example/t/x"))
         view = v2.busy(discord.ui.DesignerView.from_message(sent_message(card), timeout=None), views.DELETE_BUTTON_ID)
         link, auto_close, reopen, delete = [item for item in walk(view) if isinstance(item, discord.ui.Button)]
-        self.assertEqual((auto_close.label, auto_close.disabled), ("Auto-close: Off", True))
+        self.assertEqual((auto_close.label, auto_close.disabled), ("Auto-close", True))
         self.assertEqual((link.url, link.label, link.disabled), ("https://tickets.example/t/x", "Transcript", False))
         self.assertEqual((reopen.label, reopen.disabled, str(reopen.emoji)), ("Re-Open", True, "🔓"))
         self.assertEqual((delete.label, delete.disabled, delete.emoji), (v2.WORKING, True, None))
@@ -1488,9 +1496,9 @@ def click(user, custom_id, card, channel_id=900):
 
 
 class SolvedTests(unittest.IsolatedAsyncioTestCase):
-    """Solved: the owner confirming it to the AI closes with auto-close on and the solved DM; staff turn the closed
-    card's Auto-close toggle on (solved, suggestion to review) or off. The sweep deletes it SOLVED_DELETE_AFTER later
-    unless staff re-open it."""
+    """Solved: the owner confirming it to the AI closes with the solved DM; staff vouch with the ticket log card's
+    status (solved: suggestion to review, eval case). Every close has auto-close on; the closed card's toggle keeps the
+    ticket or turns it back on. The sweep deletes it SOLVED_DELETE_AFTER later unless staff re-open it."""
 
     URL = "https://tickets.example/t/x"
     LATER = datetime(2099, 1, 1, tzinfo=timezone.utc)
@@ -1536,7 +1544,6 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cog_module, "get_ticket_by_channel", AsyncMock(return_value=current)),
             patch.object(cog_module, "schedule_delete", AsyncMock(return_value=updated)) as mocks.schedule,
             patch.object(cog_module, "cancel_delete", AsyncMock(return_value=updated)) as mocks.cancel,
-            patch.object(cog_module, "set_transcript_resolved", AsyncMock()) as mocks.resolved,
             patch.object(cog_module, "take_support_suggestion", AsyncMock(return_value=suggestion)) as mocks.take,
             patch.object(cog_module.eval_cases, "spawn", lambda coro: coro.close()),
             patch.object(
@@ -1546,7 +1553,7 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
             await cog.on_interaction(interaction)
         return interaction, mocks
 
-    async def test_staff_turning_auto_close_on_marks_it_solved_and_sends_the_suggestion_once(self):
+    async def test_staff_turning_auto_close_back_on_only_schedules_the_delete(self):
         current = make_ticket(status="closed", closed_by=STAFF_ID, close_reason="done")
         updated = make_ticket(status="closed", closed_by=STAFF_ID, close_reason="done", delete_at=self.LATER)
         stored = {"kind": "permanent", "title": "Q", "body": "A"}
@@ -1556,16 +1563,13 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channel_id, 900)
         self.assertAlmostEqual((delete_at - before).total_seconds(), 3600, delta=60)
         m.cancel.assert_not_called()
-        m.resolved.assert_awaited_once_with(900, True)
-        m.take.assert_awaited_once_with(900)  # takes and clears it, so a second On has nothing left to send
-        suggestion = m.support.suggest_from_ticket.await_args.args[0]
-        self.assertEqual((suggestion.kind, suggestion.title, suggestion.body), ("permanent", "Q", "A"))
-        self.assertEqual(m.support.suggest_from_ticket.await_args.kwargs, {"ticket_id": 42})
+        m.take.assert_not_called()  # solved is the log card's status now, not the timer
+        m.support.suggest_from_ticket.assert_not_called()
         self.assertEqual(self.busy(interaction), (v2.WORKING, True))
         card = interaction.edit_original_response.await_args.kwargs["view"]
         self.assertIn(f"-# 🗑️ Deletes <t:{int(self.LATER.timestamp())}:R> unless re-opened.", texts(card))
         self.assertIn("Closed by <@200>.", texts(card))
-        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: On")
+        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Keep (cancel auto-close)")
         self.assertEqual([item for item in walk(card) if isinstance(item, discord.ui.Button)][0].url, f"{SETTINGS.ticket_transcript_public_url}/t/{'f' * 32}")
         sent = m.channel.send.await_args.kwargs
         self.assertEqual(
@@ -1574,25 +1578,63 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sent["allowed_mentions"].to_dict(), discord.AllowedMentions.none().to_dict())
         interaction.followup.send.assert_not_called()
 
-    async def test_turning_auto_close_on_without_a_stored_suggestion_suggests_nothing(self):
-        current = make_ticket(status="closed")
-        updated = make_ticket(status="closed", delete_at=self.LATER)
-        _, m = await self.toggle(member(STAFF_ID, HELPER_ROLE), current, updated, suggestion=None)
-        m.take.assert_awaited_once_with(900)
-        m.support.suggest_from_ticket.assert_not_called()
-
-    async def test_staff_turning_auto_close_off_clears_the_deadline_and_the_solved_mark(self):
+    async def test_staff_keeping_the_ticket_clears_the_deadline(self):
         current = make_ticket(status="closed", delete_at=self.LATER)
         updated = make_ticket(status="closed")
         interaction, m = await self.toggle(member(STAFF_ID, MOD_ROLE), current, updated)
         m.cancel.assert_awaited_once_with(900)
         m.schedule.assert_not_called()
-        m.resolved.assert_awaited_once_with(900, False)
         m.take.assert_not_called()
         card = interaction.edit_original_response.await_args.kwargs["view"]
         self.assertNotIn("Deletes", texts(card))
-        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: Off")
-        self.assertEqual(texts(m.channel.send.await_args.kwargs["view"]), "⏱️ Auto-close off by <@200>.")
+        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close")
+        self.assertEqual(
+            texts(m.channel.send.await_args.kwargs["view"]), "⏱️ Auto-close off by <@200>: the ticket is kept."
+        )
+
+    async def pick_status(self, clicker, status, *, stored=None, updated=True):
+        """A pick on the ticket log card's status select (it lives in the log channel, not the ticket)."""
+        cog = make_cog()
+        support = SimpleNamespace(suggest_from_ticket=AsyncMock())
+        cog.bot.get_cog = lambda name: support if name == "SupportInfoCog" else None
+        card = views.ticket_log_card(
+            make_ticket(status="closed"), closed_by_id=STAFF_ID, message_count=3, summary=None, url=None,
+            status="not_solved",
+        )
+        custom_id = f"{views.STATUS_SELECT_PREFIX}900"
+        interaction = click(clicker, custom_id, card, channel_id=555)
+        interaction.data["values"] = [status]
+        tracked = []
+        m = SimpleNamespace(support=support, interaction=interaction, tracked=tracked)
+        with (
+            patch.object(cog_module, "set_ticket_status", AsyncMock(return_value=updated)) as m.set,
+            patch.object(cog_module, "get_ticket_by_channel", AsyncMock(return_value=make_ticket(status="closed"))),
+            patch.object(cog_module, "take_support_suggestion", AsyncMock(return_value=stored)) as m.take,
+            patch.object(cog_module.eval_cases, "spawn", lambda coro: (tracked.append(coro.__name__), coro.close())),
+        ):
+            await cog.on_interaction(interaction)
+        return m
+
+    async def test_staff_solved_status_vouches_for_the_ticket(self):
+        m = await self.pick_status(member(STAFF_ID, HELPER_ROLE), "solved", stored={"kind": "permanent", "title": "Q", "body": "A"})
+        m.set.assert_awaited_once_with(900, "solved", STAFF_ID)
+        m.take.assert_awaited_once_with(900)
+        self.assertEqual(m.support.suggest_from_ticket.await_args.kwargs, {"ticket_id": 42})
+        self.assertEqual(m.tracked, ["track_ticket"])
+        view = m.interaction.edit_original_response.await_args.kwargs["view"]
+        self.assertIn(f"**Status:** ✅ Solved · set by <@{STAFF_ID}>", texts(view))
+        select = view.get_item(f"{views.STATUS_SELECT_PREFIX}900")
+        self.assertEqual([o.value for o in select.options if o.default], ["solved"])
+
+    async def test_other_statuses_untrack_and_suggest_nothing(self):
+        m = await self.pick_status(member(STAFF_ID, HELPER_ROLE), "irrelevant")
+        m.take.assert_not_called()
+        self.assertEqual(m.tracked, ["untrack_ticket"])
+
+    async def test_only_staff_set_the_status(self):
+        m = await self.pick_status(member(OWNER_ID), "solved")
+        m.interaction.response.send_message.assert_awaited_once_with(views.t("en", "staff_only"), ephemeral=True)
+        m.set.assert_not_called()
 
     async def test_only_staff_toggle_auto_close_and_only_on_a_closed_ticket(self):
         for clicker, ticket, key in (
@@ -1635,8 +1677,10 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive.await_args.args[2:], (OWNER_ID, True))  # closer, resolved
         card = channel.send.await_args_list[0].kwargs["view"]
         self.assertIn("unless re-opened", texts(card))
-        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: On")
-        self.assertEqual(set_row.await_args.args[1].get_item(views.AUTOCLOSE_BUTTON_ID).label, "Auto-close: On")
+        self.assertEqual(card.get_item(views.AUTOCLOSE_BUTTON_ID).label, "Keep (cancel auto-close)")
+        self.assertEqual(
+            set_row.await_args.args[1].get_item(views.AUTOCLOSE_BUTTON_ID).label, "Keep (cancel auto-close)"
+        )
         take.assert_not_called()
         support.suggest_from_ticket.assert_not_called()
         owner.send.assert_awaited_once()  # the solved DM, not the transcript one
@@ -1653,10 +1697,12 @@ class SolvedTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cog, "_archive", AsyncMock(return_value=True)),
             patch.object(cog_module, "get_page_for_channel", AsyncMock(return_value=None)),
             patch.object(cog_module, "take_support_suggestion", AsyncMock(return_value={"kind": "permanent", "title": "Q", "body": "A"})),
+            patch.object(cog_module, "set_ticket_status", AsyncMock(return_value=True)) as status,
             patch.object(cog_module.eval_cases, "spawn", lambda coro: coro.close()),
             patch.object(cog, "_set_row", AsyncMock()),
         ):
             await cog.solve_ticket(channel, closer_id=STAFF_ID, staff=True)
+        status.assert_awaited_once_with(900, "solved", STAFF_ID)
         support.suggest_from_ticket.assert_awaited_once()
 
     async def test_solving_a_ticket_that_is_not_open_does_nothing_else(self):
@@ -2070,10 +2116,19 @@ class OwnerReminderTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SET delete_at = NULL", query)
         self.assertIn("status = 'closed'", query)
 
-        await db.set_transcript_resolved(900, True, pool=pool)
+        pool.execute.return_value = "UPDATE 1"
+        self.assertTrue(await db.set_ticket_status(900, "solved", STAFF_ID, pool=pool))
         query, *args = pool.execute.await_args.args
-        self.assertEqual(args, [900, True])
+        self.assertEqual(args, [900, "solved", STAFF_ID])
+        self.assertIn("resolved = ($2 = 'solved')", query)
         self.assertIn("SELECT max(id) FROM ticket_transcripts WHERE channel_id = $1", query)
+        pool.execute.return_value = "UPDATE 0"
+        self.assertFalse(await db.set_ticket_status(900, "solved", STAFF_ID, pool=pool))
+
+        await db.store_assessment(900, "not_solved", "handed_off", "", pool=pool)
+        query, *args = pool.execute.await_args.args
+        self.assertEqual(args, [900, "not_solved", "handed_off", None])
+        self.assertIn("status_by = NULL", query)
 
         suggestion = SimpleNamespace(kind="permanent", title="Q", body="A")
         await db.store_support_suggestion(900, suggestion, pool=pool)

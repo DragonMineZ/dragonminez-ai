@@ -81,6 +81,7 @@ from bulmaai.services.tickets import (
     hide_closed_messages,
     list_permanent_translation,
     note_ticket_message,
+    store_assessment,
     store_support_suggestion,
 )
 from bulmaai.ui import ai_asks, ai_feedback, staff_copilot
@@ -1019,6 +1020,7 @@ class AITicketsCog(ReloadableCog):
         feedback: bool = False,
         response_id: str | None = None,
         reply_to: discord.Message | None = None,
+        ping: bool = True,
     ) -> bool:
         """Each chunk is a V2 card; ai_answer adds the "AI can make mistakes" footer to the last one, and ask (an
         ask_requester / offer_action spec, ui/ai_asks) puts its controls on it for requester_id only, saved in ai_asks.
@@ -1041,7 +1043,7 @@ class AITicketsCog(ReloadableCog):
         no_pings = discord.AllowedMentions.none()  # none(): a reply doesn't ping its author either
         mentions = [no_pings] * len(chunks)
         lead: list[int | None] = [None] * len(chunks)
-        if requester_id is not None and _channel_kind(channel, settings=self.bot.settings) == "ticket":
+        if ping and requester_id is not None and _channel_kind(channel, settings=self.bot.settings) == "ticket":
             lead[0] = requester_id
             mentions[0] = discord.AllowedMentions(
                 everyone=False, roles=False, users=[discord.Object(id=requester_id)], replied_user=False
@@ -1933,9 +1935,9 @@ class AITicketsCog(ReloadableCog):
         if ask and not ai_asks.allowed_in(ask, "ticket"):
             ask = None
         if not await self._send_messages_with_typing(
-            channel, [reply], ai_answer=True, ask=ask, requester_id=member.id, language=language
+            channel, [reply], ai_answer=True, ask=ask, requester_id=member.id, language=language, ping=False
         ):
-            return
+            return  # no ping: the ticket's opening DM (or the welcome card's fallback ping) already sent them here
         if result.get("kind") == "handoff":
             await self._mark_ticket_escalated(channel.id)
             await self._ping_escalation_roles(channel, member.id, staff_task=bool(result.get("staff_task")))
@@ -3080,6 +3082,7 @@ class AITicketsCog(ReloadableCog):
                 )
             if resolved is None:
                 resolved = bool(summary and summary.resolved)
+            status = "solved" if resolved else (summary.status if summary else None)
 
             knowledge_filename: str | None = None
             # Only tickets a staff member took part in may teach the AI, and only their lines are kept.
@@ -3124,11 +3127,17 @@ class AITicketsCog(ReloadableCog):
                     await store_support_suggestion(channel.id, summary.support_info if summary else None)
                 except Exception:
                     log.exception("Failed to store support info suggestion", extra={"channel_id": channel.id})
+                try:
+                    await store_assessment(
+                        channel.id, status, summary and summary.ai_outcome, summary and summary.ai_gap
+                    )
+                except Exception:
+                    log.exception("Failed to store the close assessment", extra={"channel_id": channel.id})
             if archived:
                 await self._post_ticket_log(
                     channel.id,
                     closed_by_id=closed_by_id,
-                    resolved=resolved,
+                    status=status,
                     message_count=message_count,
                     summary=summary,
                     url=page_url(settings, page.token) if page else None,
@@ -3141,7 +3150,8 @@ class AITicketsCog(ReloadableCog):
         return archived
 
     async def _post_ticket_log(self, channel_id: int, *, url: str | None, **details) -> None:
-        """A staff record of the close in ticket_log_channel_id; never breaks the close."""
+        """A staff record of the close in ticket_log_channel_id; never breaks the close. A staff close the summary
+        calls not solved pings the closer (only them), so they confirm or fix the status; everything else is silent."""
         log_channel_id = getattr(self.bot.settings, "ticket_log_channel_id", None)
         if not log_channel_id:
             return
@@ -3149,9 +3159,16 @@ class AITicketsCog(ReloadableCog):
             ticket = await get_ticket_by_channel(channel_id)
             if ticket is None:
                 return
+            closer = details.get("closed_by_id")
+            needs_look = details.get("status") == "not_solved" and closer not in (None, ticket.owner_id)
+            attention = closer if needs_look else None
             await self.bot.get_partial_messageable(log_channel_id).send(
-                view=ticket_log_card(ticket, url=url, **details),
-                allowed_mentions=discord.AllowedMentions.none(),
+                view=ticket_log_card(ticket, url=url, attention_id=attention, **details),
+                allowed_mentions=(
+                    discord.AllowedMentions(everyone=False, roles=False, users=[discord.Object(id=attention)])
+                    if attention
+                    else discord.AllowedMentions.none()
+                ),
             )
         except Exception:
             log.exception("Could not post the ticket log", extra={"channel_id": channel_id})

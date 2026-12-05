@@ -24,10 +24,22 @@ TRANSCRIPT_BUTTON_ID = "ticket_btn_transcript"
 REOPEN_BUTTON_ID = "ticket_btn_reopen"
 DELETE_BUTTON_ID = "ticket_btn_delete"
 AI_BUTTON_ID = "ticket_btn_ai"
-# The closed card's staff toggle: on = the ticket is solved and gets deleted SOLVED_DELETE_AFTER later.
+# The closed card's staff toggle: on (the default) = the ticket gets deleted SOLVED_DELETE_AFTER after the close.
 AUTOCLOSE_BUTTON_ID = "ticket_btn_autoclose"
 # Staff copilot (ui/staff_copilot): the ticket so far, ephemeral.
 SUMMARY_BUTTON_ID = "ticket_btn_summary"
+# + channel id; the staff status select on the ticket log card (TicketsCog.on_status).
+STATUS_SELECT_PREFIX = "ticket_status:"
+STATUS_TEXT_ID = 804  # the ticket log card's status line
+STATUSES = ("solved", "not_solved", "irrelevant")
+STATUS_LABELS = {"solved": "✅ Solved", "not_solved": "❌ Not solved", "irrelevant": "🗑️ Irrelevant"}
+AI_OUTCOME_LABELS = {
+    "solved": "solved it",
+    "partly": "helped, staff finished",
+    "handed_off": "handed off",
+    "wrong": "got it wrong",
+    "none": "didn't take part",
+}
 TRANSLATE_BUTTON_ID = "ticket_btn_translate"
 # + ticket id; the Re-open button older "solved" DMs still carry. It now only answers that staff re-open tickets.
 SOLVED_REOPEN_PREFIX = "ticket_solved_reopen:"
@@ -55,6 +67,10 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "view_transcript": "View transcript",
         "created": "Your ticket has been created. Staff will answer you there, no need to ping them.",
         "transcript": "Here is the transcript of your ticket.",
+        "status": "**Status:** {status}",
+        "status_solved": "✅ Solved",
+        "status_not_solved": "❌ Not solved",
+        "status_irrelevant": "📁 Closed",
         "expires": "It expires {when}.",
         "kept": "It is kept permanently.",
         "solved": "Ticket #{number} was marked as solved and closed.",
@@ -104,6 +120,10 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "view_transcript": "Ver transcripción",
         "created": "Tu ticket ha sido creado. El staff te responderá allí, no hace falta mencionarlos.",
         "transcript": "Aquí tienes la transcripción de tu ticket.",
+        "status": "**Estado:** {status}",
+        "status_solved": "✅ Resuelto",
+        "status_not_solved": "❌ Sin resolver",
+        "status_irrelevant": "📁 Cerrado",
         "expires": "Expira {when}.",
         "kept": "Se guarda para siempre.",
         "solved": "El ticket #{number} se marcó como resuelto y se cerró.",
@@ -153,6 +173,10 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "view_transcript": "Ver transcrição",
         "created": "Seu ticket foi criado. A staff vai te responder lá, não precisa marcá-los.",
         "transcript": "Aqui está a transcrição do seu ticket.",
+        "status": "**Status:** {status}",
+        "status_solved": "✅ Resolvido",
+        "status_not_solved": "❌ Não resolvido",
+        "status_irrelevant": "📁 Fechado",
         "expires": "Ela expira {when}.",
         "kept": "Ela é guardada para sempre.",
         "solved": "O ticket #{number} foi marcado como resolvido e fechado.",
@@ -700,7 +724,7 @@ def dm_created(
 ) -> discord.ui.DesignerView:
     return _dm_card(
         f"🎫 Ticket #{number:04d} · {category.emoji} {category.name}",
-        t(language, "created"),
+        f"## {channel.mention}\n{t(language, 'created')}",
         channel.guild,
         _link_row(t(language, "open_ticket"), "🎫", channel.jump_url),
     )
@@ -719,12 +743,18 @@ def dm_assigned(
 
 
 def dm_transcript(
-    number: int, guild: discord.Guild, url: str, expires_at: datetime | None, language: str
+    number: int,
+    guild: discord.Guild,
+    url: str,
+    expires_at: datetime | None,
+    language: str,
+    status: str | None = None,
 ) -> discord.ui.DesignerView:
     keep = t(language, "expires", when=f"<t:{int(expires_at.timestamp())}:R>") if expires_at else t(language, "kept")
+    line = f"{t(language, 'status', status=t(language, f'status_{status}'))}\n" if status in STATUSES else ""
     return _dm_card(
         f"📄 Ticket #{number:04d}",
-        f"{t(language, 'transcript')} {keep}",
+        f"{line}{t(language, 'transcript')} {keep}",
         guild,
         _link_row(t(language, "view_transcript"), "📄", url),
     )
@@ -810,7 +840,7 @@ def control_row(ai_enabled: bool = True, language: str = "en") -> discord.ui.Act
 
 def closed_row(url: str | None = None, *, saving: bool = False, auto_close: bool = False) -> discord.ui.ActionRow:
     """Transcript slot ("Saving…" while the close archives it, then a link to the page, or Retry if that failed), the
-    staff Auto-close toggle (showing its state), Re-Open and Delete."""
+    staff Auto-close toggle (labelled with what a click does: on by default, so it reads "Keep"), Re-Open and Delete."""
     if saving:
         transcript = discord.ui.Button(label="Saving transcript…", custom_id=TRANSCRIPT_BUTTON_ID, disabled=True)
     elif url:
@@ -820,9 +850,9 @@ def closed_row(url: str | None = None, *, saving: bool = False, auto_close: bool
     return discord.ui.ActionRow(
         transcript,
         discord.ui.Button(
-            label="Auto-close: On" if auto_close else "Auto-close: Off",
-            emoji="⏱️",
-            style=discord.ButtonStyle.success if auto_close else discord.ButtonStyle.secondary,
+            label="Keep (cancel auto-close)" if auto_close else "Auto-close",
+            emoji="📌" if auto_close else "⏱️",
+            style=discord.ButtonStyle.secondary if auto_close else discord.ButtonStyle.success,
             custom_id=AUTOCLOSE_BUTTON_ID,
         ),
         discord.ui.Button(label="Re-Open", emoji="🔓", style=discord.ButtonStyle.success, custom_id=REOPEN_BUTTON_ID),
@@ -1106,31 +1136,65 @@ class TicketModal(discord.ui.DesignerModal):
         )
 
 
+def status_line(status: str | None, by: int | None = None) -> str:
+    """The ticket log card's status line: staff's pick (who set it) or the close summary's guess."""
+    if status not in STATUS_LABELS:
+        return "**Status:** unknown, set it below"
+    return f"**Status:** {STATUS_LABELS[status]} · " + (f"set by <@{by}>" if by else "AI guess, confirm below")
+
+
+def status_row(channel_id: int, status: str | None) -> discord.ui.ActionRow:
+    """Staff (HELPER+) set the status; Solved is what vouches for the ticket (evals, support info)."""
+    return discord.ui.ActionRow(
+        discord.ui.Select(
+            custom_id=f"{STATUS_SELECT_PREFIX}{channel_id}",
+            placeholder="Set status",
+            options=[
+                discord.SelectOption(label=label, value=key, default=key == status)
+                for key, label in STATUS_LABELS.items()
+            ],
+        )
+    )
+
+
 def ticket_log_card(
     ticket,
     *,
     closed_by_id: int | None,
-    resolved: bool,
     message_count: int,
     summary,
     url: str | None,
+    status: str | None = None,
+    attention_id: int | None = None,
 ) -> discord.ui.DesignerView:
-    """The staff record of a close in ticket_log_channel_id (English): who, what, the AI summary and the transcript."""
+    """The staff record of a close in ticket_log_channel_id (English): who, what, the AI summary, how Bulma did, the
+    status (the close's guess until staff pick one) and the transcript. attention_id: a `<@closer>` line first, for a
+    close that needs a look (only that send pings)."""
     category = CATEGORIES.get(ticket.category)
     opened = f"<t:{int(ticket.created_at.timestamp())}:f>" if ticket.created_at else None
-    head = f"### {'✅' if resolved else '📁'} Ticket #{ticket.ticket_id:04d}" + (
-        f" · {category.emoji} {category.name}" if category else ""
-    )
+    head = f"### 🎫 Ticket #{ticket.ticket_id:04d}" + (f" · {category.emoji} {category.name}" if category else "")
     info = facts(
         ("Owner", f"<@{ticket.owner_id}>"),
         ("Closed by", f"<@{closed_by_id}>" if closed_by_id else "automatic"),
         ("Language", ticket.language),
         ("Opened", opened),
         ("Messages", message_count),
-        ("Solved", "yes" if resolved else "no"),
     )
-    body = None
+    body = ai = None
     if summary is not None:
         body = trim(f"**{summary.title}**\n**Problem:** {summary.problem}\n**Resolution:** {summary.resolution}", 3000)
+        ai = f"-# 🤖 Bulma {AI_OUTCOME_LABELS.get(summary.ai_outcome, summary.ai_outcome)}"
+        if summary.ai_gap:
+            ai += f"\n**Couldn't do:** {trim(summary.ai_gap, 300)}"
     buttons = [discord.ui.Button(label="Transcript", emoji="📄", url=url)] if url else None
-    return card(head, info, body, color=0x2ECC71 if resolved else 0x95A5A6, buttons=buttons)
+    return card(
+        f"<@{attention_id}> this close needs a look." if attention_id else None,
+        head,
+        info,
+        discord.ui.TextDisplay(status_line(status), id=STATUS_TEXT_ID),
+        body,
+        ai,
+        status_row(ticket.channel_id, status),
+        color=0x2ECC71 if status == "solved" else 0x95A5A6,
+        buttons=buttons,
+    )

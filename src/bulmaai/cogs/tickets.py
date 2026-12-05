@@ -57,8 +57,9 @@ from bulmaai.services.tickets import (
     schedule_delete,
     set_language,
     set_translate,
-    set_transcript_resolved,
+    set_ticket_status,
     take_support_suggestion,
+    transcript_status,
 )
 from bulmaai.services.patron_page import PATREON_URL
 from bulmaai.ui import patreon_check, staff_copilot
@@ -77,6 +78,9 @@ from bulmaai.ui.ticket_views import (
     PANEL_SELECT_ID,
     REOPEN_BUTTON_ID,
     SOLVED_REOPEN_PREFIX,
+    STATUS_LABELS,
+    STATUS_SELECT_PREFIX,
+    STATUS_TEXT_ID,
     SUMMARY_BUTTON_ID,
     TRANSCRIPT_BUTTON_ID,
     TRANSLATE_BUTTON_ID,
@@ -86,6 +90,8 @@ from bulmaai.ui.ticket_views import (
     TicketModal,
     closed_row,
     closed_view,
+    status_line,
+    status_row,
     control_row,
     deleting_notice,
     dm_assigned,
@@ -467,6 +473,8 @@ class TicketsCog(ReloadableCog):
             handler = self.on_perk_claim
         elif custom_id.startswith(patreon_perks_ui.DECISION_PREFIX):
             handler = self.on_perk_decision
+        elif custom_id.startswith(STATUS_SELECT_PREFIX):
+            handler = self.on_status
         else:
             handler = {
                 PANEL_SELECT_ID: self.on_panel_select,
@@ -589,6 +597,7 @@ class TicketsCog(ReloadableCog):
                 topic=f"Ticket #{ticket.ticket_id:04d} · {category.key} · owner {member.id}",
                 reason=f"Ticket #{ticket.ticket_id:04d} opened",
             )
+            dm_sent = await self._dm_created(member, ticket.ticket_id, category, channel, language)
             welcome = await channel.send(
                 view=welcome_view(
                     number=ticket.ticket_id,
@@ -600,7 +609,8 @@ class TicketsCog(ReloadableCog):
                     avatar_url=member.display_avatar.url,
                     translation=translation,
                 ),
-                allowed_mentions=discord.AllowedMentions(users=[member]),
+                # One notice per ticket: the DM, or this ping when DMs are closed.
+                allowed_mentions=discord.AllowedMentions.none() if dm_sent else discord.AllowedMentions(users=[member]),
             )
             await attach_channel(
                 ticket.ticket_id,
@@ -627,10 +637,6 @@ class TicketsCog(ReloadableCog):
             except discord.HTTPException:
                 log.warning("Could not post carried-over files", extra={"ticket_id": ticket.ticket_id})
         await interaction.edit_original_response(content=msg_created(channel.mention, reply_language))
-        try:
-            await member.send(view=dm_created(ticket.ticket_id, category, channel, language))
-        except discord.HTTPException:
-            pass  # DMs closed; the ephemeral message above already has the link
 
         ai_cog = self.bot.get_cog(AI_COG)
         if ai_cog is not None and (category.mod_only or category.hands_off or team_only):
@@ -641,6 +647,14 @@ class TicketsCog(ReloadableCog):
                 channel, member, category_label=category.name, form_text=form_text, language=language
             )
         return channel
+
+    @staticmethod
+    async def _dm_created(member: discord.Member, number: int, category, channel, language: str) -> bool:
+        try:
+            await member.send(view=dm_created(number, category, channel, language))
+            return True
+        except discord.HTTPException:
+            return False  # DMs closed: the welcome card pings them instead
 
     async def _pin_welcome(self, channel: discord.TextChannel, welcome: discord.Message) -> None:
         """Pins the welcome card, then removes the "pinned a message" line Discord posts for it. Best effort."""
@@ -715,8 +729,9 @@ class TicketsCog(ReloadableCog):
         dm: bool = True,
     ) -> Ticket | None:
         """Staff-only overwrites, move to the closed category, rename, post the closed card, then archive the
-        transcript (see archive). None if it wasn't open. delete_at: closed with auto-close on (solved by the owner,
-        or for inactivity); the closed card shows it and its toggle starts On."""
+        transcript (see archive). None if it wasn't open. Auto-close is on by default: delete_at (default now +
+        SOLVED_DELETE_AFTER) is shown on the closed card, whose toggle cancels it."""
+        delete_at = delete_at or datetime.now(timezone.utc) + SOLVED_DELETE_AFTER
         ticket = await mark_closed(channel.id, closed_by=closer_id, reason=reason, delete_at=delete_at)
         if ticket is None:
             return None
@@ -1329,10 +1344,10 @@ class TicketsCog(ReloadableCog):
         await while_busy(interaction, self._working, delete, failed=t(self._lang(interaction), "delete_failed"))
 
     async def on_autoclose(self, interaction: discord.Interaction) -> None:
-        """The closed card's Auto-close toggle (staff). On: the ticket is solved; it is deleted SOLVED_DELETE_AFTER
-        later unless re-opened, its transcript is marked solved, and the close's support info suggestion goes to staff
-        review (once). Off: no deadline, transcript not solved. The card is rebuilt from the ticket row and a short
-        public notice says who flipped it."""
+        """The closed card's Auto-close toggle (staff). Every close starts with it on: the ticket is deleted
+        SOLVED_DELETE_AFTER later unless re-opened. A click cancels it (Keep) or turns it back on. It says nothing about
+        the ticket being solved: that is the status on the ticket log card (on_status). The card is rebuilt from the
+        ticket row and a short public notice says who flipped it."""
         ticket = await self._gate(interaction, Rank.HELPER, denied="staff_only", want_open=False)
         if ticket is None:
             return
@@ -1350,23 +1365,13 @@ class TicketsCog(ReloadableCog):
                 updated = await cancel_delete(channel.id)
             if updated is None:
                 return False
-            on = updated.delete_at is not None
-            try:
-                await set_transcript_resolved(channel.id, on)
-            except Exception:
-                log.exception("Could not mark the ticket transcript", extra={"channel_id": channel.id})
-            if on:
-                await self._suggest_support_info(channel, updated)
-                eval_cases.spawn(eval_cases.track_ticket(channel.id))
-            else:
-                eval_cases.spawn(eval_cases.untrack_ticket(channel.id))
             page = await get_page_for_channel(channel.id)
             url = page_url(self.settings, page.token) if page else None
             await interaction.edit_original_response(view=self._closed_card(updated, url, saving=False))
             state = (
                 f"on by <@{interaction.user.id}>: deletes <t:{int(updated.delete_at.timestamp())}:R>."
-                if on
-                else f"off by <@{interaction.user.id}>."
+                if updated.delete_at is not None
+                else f"off by <@{interaction.user.id}>: the ticket is kept."
             )
             await self._safely(
                 channel.send(view=notice(f"⏱️ Auto-close {state}"), allowed_mentions=discord.AllowedMentions.none()),
@@ -1376,20 +1381,47 @@ class TicketsCog(ReloadableCog):
 
         await while_busy(interaction, self._working, toggle, failed=t(self._lang(interaction), "failed"))
 
-    async def _suggest_support_info(self, channel: discord.TextChannel, ticket: Ticket) -> None:
+    async def on_status(self, interaction: discord.Interaction) -> None:
+        """The ticket log card's status select (HELPER+), which works after the channel is gone too. Staff's pick
+        replaces the close's guess on the transcript. Solved is the staff vouch: transcript resolved, the close's
+        support info suggestion to review (once) and an eval case; any other status drops the eval case."""
+        language = self._lang(interaction)
+        if member_rank(interaction.user, None, self.settings) < Rank.HELPER:
+            return await interaction.response.send_message(t(language, "staff_only"), ephemeral=True)
+        custom_id = interaction.data["custom_id"]
+        status = (interaction.data.get("values") or [None])[0]
+        if status not in STATUS_LABELS:
+            return
+        channel_id = int(custom_id.removeprefix(STATUS_SELECT_PREFIX))
+        await interaction.response.defer()
+        if not await set_ticket_status(channel_id, status, interaction.user.id):
+            return await interaction.followup.send(t(language, "failed"), ephemeral=True)
+        if status == "solved":
+            ticket = await get_ticket_by_channel(channel_id)
+            await self._suggest_support_info(channel_id, ticket.ticket_id if ticket else None)
+            eval_cases.spawn(eval_cases.track_ticket(channel_id))
+        else:
+            eval_cases.spawn(eval_cases.untrack_ticket(channel_id))
+        view = discord.ui.DesignerView.from_message(interaction.message, timeout=None)
+        view.get_item(STATUS_TEXT_ID).content = status_line(status, interaction.user.id)
+        for option in view.get_item(custom_id).options:
+            option.default = option.value == status
+        await interaction.edit_original_response(view=view, allowed_mentions=discord.AllowedMentions.none())
+
+    async def _suggest_support_info(self, channel_id: int, ticket_id: int | None) -> None:
         """A staff member vouched for the ticket as solved: the close summary's stored suggestion (if any) is saved
         for staff review (SupportInfoCog.suggest_from_ticket), and is cleared so it goes only once. Never breaks the caller."""
         support_cog = self.bot.get_cog("SupportInfoCog")
         if support_cog is None:
             return
         try:
-            stored = await take_support_suggestion(channel.id)
+            stored = await take_support_suggestion(channel_id)
             if stored is None:
                 return
             suggestion = SupportInfoSuggestion(str(stored["kind"]), str(stored["title"]), str(stored["body"]))
-            await support_cog.suggest_from_ticket(suggestion, ticket_id=ticket.ticket_id)
+            await support_cog.suggest_from_ticket(suggestion, ticket_id=ticket_id)
         except Exception:
-            log.exception("Failed to suggest support info", extra={"channel_id": channel.id})
+            log.exception("Failed to suggest support info", extra={"channel_id": channel_id})
 
     async def solve_ticket(self, channel: discord.TextChannel, *, closer_id: int, staff: bool = False) -> Ticket | None:
         """Closes as solved: the owner confirming it to the AI (AITicketsCog), or a staff member through Staff Bulma
@@ -1401,8 +1433,8 @@ class TicketsCog(ReloadableCog):
             channel, closer_id=closer_id, reason=REASON_SOLVED, resolved=True, delete_at=delete_at, dm=False
         )
         if ticket is not None:
-            if staff:
-                await self._suggest_support_info(channel, ticket)
+            if staff and await set_ticket_status(channel.id, "solved", closer_id):
+                await self._suggest_support_info(channel.id, ticket.ticket_id)
                 eval_cases.spawn(eval_cases.track_ticket(channel.id))
             await self._dm_solved(channel, ticket, delete_at)
         return ticket
@@ -1596,7 +1628,14 @@ class TicketsCog(ReloadableCog):
             return
         try:
             url = page_url(self.settings, page.token)
-            await owner.send(view=dm_transcript(ticket.ticket_id, channel.guild, url, page.expires_at, ticket.language))
+            try:
+                status = await transcript_status(channel.id)
+            except Exception:
+                log.exception("Could not read the ticket status", extra={"channel_id": channel.id})
+                status = None
+            await owner.send(
+                view=dm_transcript(ticket.ticket_id, channel.guild, url, page.expires_at, ticket.language, status)
+            )
         except discord.HTTPException:
             log.info("Could not DM ticket transcript", extra={"user_id": ticket.owner_id})
 

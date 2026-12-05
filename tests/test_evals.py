@@ -358,7 +358,6 @@ class BotHookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(tt.cog_module, "get_ticket_by_channel", AsyncMock(return_value=current)),
             patch.object(tt.cog_module, "schedule_delete", AsyncMock(return_value=updated)),
             patch.object(tt.cog_module, "cancel_delete", AsyncMock(return_value=updated)),
-            patch.object(tt.cog_module, "set_transcript_resolved", AsyncMock()),
             patch.object(tt.cog_module, "get_page_for_channel", AsyncMock(return_value=None)),
             patch.object(eval_cases, "spawn") as spawn,
             patch.object(eval_cases, "track_ticket", MagicMock(return_value="track")) as track,
@@ -367,17 +366,16 @@ class BotHookTests(unittest.IsolatedAsyncioTestCase):
             await cog.on_interaction(interaction)
         return spawn, track, untrack
 
-    async def test_auto_close_on_tracks_and_off_untracks(self):
+    async def test_auto_close_is_only_a_timer_and_never_tracks(self):
+        """The staff vouch is the ticket log card's status (TicketsCog.on_status, tested in test_tickets)."""
         later = datetime(2099, 1, 1, tzinfo=timezone.utc)
         make = ticket_tests.make_ticket
-        spawn, track, untrack = await self.toggle(make(status="closed"), make(status="closed", delete_at=later))
-        track.assert_called_once_with(900)
-        untrack.assert_not_called()
-        spawn.assert_called_once_with("track")
-        spawn, track, untrack = await self.toggle(make(status="closed", delete_at=later), make(status="closed"))
-        untrack.assert_called_once_with(900)
-        track.assert_not_called()
-        spawn.assert_called_once_with("untrack")
+        for current, updated in (
+            (make(status="closed"), make(status="closed", delete_at=later)),
+            (make(status="closed", delete_at=later), make(status="closed")),
+        ):
+            spawn, track, untrack = await self.toggle(current, updated)
+            spawn.assert_not_called()
 
     async def solve(self, staff):
         tt = ticket_tests
@@ -389,6 +387,7 @@ class BotHookTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cog, "_archive", AsyncMock(return_value=True)),
             patch.object(tt.cog_module, "get_page_for_channel", AsyncMock(return_value=None)),
             patch.object(cog, "_set_row", AsyncMock()),
+            patch.object(tt.cog_module, "set_ticket_status", AsyncMock(return_value=True)),
             patch.object(eval_cases, "spawn") as spawn,
             patch.object(eval_cases, "track_ticket", MagicMock(return_value="track")) as track,
         ):

@@ -257,14 +257,19 @@ LEFT JOIN LATERAL (
 
 
 async def resolved_transcripts(*, pool: Any | None = None) -> list[Any]:
-    """The backfill: every channel's latest transcript marked solved and closed by someone other than its owner (owner
+    """The backfill: every channel's latest transcript staff set to solved on the ticket log card (status_by). Rows
+    from before the status existed (status NULL): marked solved and closed by someone other than its owner (owner
     solves and bot inactivity closes, closer NULL, are left out)."""
     resolved_pool = pool or await get_pool()
     return await resolved_pool.fetch(
         TRANSCRIPT_SQL
         + """
         WHERE tt.id IN (SELECT max(id) FROM ticket_transcripts GROUP BY channel_id)
-          AND tt.resolved AND tt.closed_by_id IS NOT NULL AND tt.closed_by_id IS DISTINCT FROM tt.requester_id
+          AND (
+            (tt.status = 'solved' AND tt.status_by IS NOT NULL)
+            OR (tt.status IS NULL AND tt.resolved AND tt.closed_by_id IS NOT NULL
+                AND tt.closed_by_id IS DISTINCT FROM tt.requester_id)
+          )
           AND coalesce(tt.problem, '') <> '' AND coalesce(tt.resolution, '') <> ''
         ORDER BY tt.id
         """

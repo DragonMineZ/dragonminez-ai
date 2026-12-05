@@ -328,6 +328,13 @@ ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS knowledge_filename TEXT;
 -- staff member turns the closed card's auto-close on.
 ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS support_info JSONB;
 
+-- Close assessment: status solved / not_solved / irrelevant (the summary's guess; status_by = the staff member who set
+-- it on the ticket log card, NULL = still the guess), ai_outcome how Bulma did, ai_gap what she couldn't do.
+ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS status TEXT;
+ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS status_by BIGINT;
+ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS ai_outcome TEXT;
+ALTER TABLE ticket_transcripts ADD COLUMN IF NOT EXISTS ai_gap TEXT;
+
 -- Support AI knowledge (services/knowledge.py), searched with Postgres full-text search.
 -- source: mediawiki (wiki pages), ticket (closed tickets), faq (generated FAQ), local (data/knowledge/*.md).
 -- The 'simple' config lets Spanish/Portuguese questions still hit English pages on shared terms.

@@ -333,14 +333,39 @@ async def cancel_delete(channel_id: int, *, pool: Any | None = None) -> Ticket |
     return _ticket(row)
 
 
-async def set_transcript_resolved(channel_id: int, resolved: bool, *, pool: Any | None = None) -> None:
-    """The channel's latest ticket_transcripts row marked solved (or not), as staff flip auto-close."""
+async def store_assessment(
+    channel_id: int, status: str | None, ai_outcome: str | None, ai_gap: str | None, *, pool: Any | None = None
+) -> None:
+    """The close's guess on the channel's latest transcript row; a re-close guesses again, so a staff pick is reset."""
     resolved_pool = pool or await get_pool()
     await resolved_pool.execute(
-        "UPDATE ticket_transcripts SET resolved = $2 "
+        "UPDATE ticket_transcripts SET status = $2, status_by = NULL, ai_outcome = $3, ai_gap = $4 "
         "WHERE id = (SELECT max(id) FROM ticket_transcripts WHERE channel_id = $1)",
         channel_id,
-        resolved,
+        status,
+        ai_outcome,
+        ai_gap or None,
+    )
+
+
+async def set_ticket_status(channel_id: int, status: str, by: int, *, pool: Any | None = None) -> bool:
+    """A staff member sets the status on the ticket log card; solved also marks the transcript resolved.
+    False when the channel has no transcript."""
+    resolved_pool = pool or await get_pool()
+    result = await resolved_pool.execute(
+        "UPDATE ticket_transcripts SET status = $2, status_by = $3, resolved = ($2 = 'solved') "
+        "WHERE id = (SELECT max(id) FROM ticket_transcripts WHERE channel_id = $1)",
+        channel_id,
+        status,
+        by,
+    )
+    return not result.endswith(" 0")
+
+
+async def transcript_status(channel_id: int, *, pool: Any | None = None) -> str | None:
+    resolved_pool = pool or await get_pool()
+    return await resolved_pool.fetchval(
+        "SELECT status FROM ticket_transcripts WHERE channel_id = $1 ORDER BY id DESC LIMIT 1", channel_id
     )
 
 

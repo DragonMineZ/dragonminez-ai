@@ -380,6 +380,65 @@ class ModInteractionsCog(commands.Cog):
         except Exception as error:
             await _fail(interaction, error, custom_id)
 
+    # --- reactions on a scam_image_ai flagged image (cogs/moderation._scam_ai_check) ---
+
+    @commands.Cog.listener()
+    async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
+        emoji = str(payload.emoji)
+        if emoji not in (automod_hits.SCAM_AI_LEARN_EMOJI, automod_hits.SCAM_AI_DISMISS_EMOJI):
+            return
+        member = payload.member
+        if member is None or member.bot or payload.guild_id != self.settings.panel_guild_id:
+            return
+        if tier_for(member, self.settings) < PERMISSIONS[QUICK_PERMISSIONS["learn"]]:
+            return
+        try:
+            hit = await automod_hits.hit_for_message(payload.message_id)
+            if hit is None or hit.outcome is not None:
+                return
+            await self._resolve_by_reaction(payload, member, hit, learn=emoji == automod_hits.SCAM_AI_LEARN_EMOJI)
+        except Exception:
+            log.exception(
+                "Couldn't resolve a flagged image by reaction",
+                extra={"event": "scam_image_reaction_failed", "message_id": payload.message_id},
+            )
+
+    async def _resolve_by_reaction(
+        self, payload: discord.RawReactionActionEvent, member: discord.Member, hit: automod_hits.AutomodHit, *, learn: bool
+    ) -> None:
+        """🗑️ = the alert's "Delete & learn", ✅ = its "False positive"; the alert card records who did it."""
+        if learn:
+            if await self._delete(payload.channel_id, payload.message_id, member):
+                return
+            learned = await automod_hits.mark_confirmed(hit, member.id, learn=True)
+            line = f"Deleted & learned {learned} image{'s' if learned != 1 else ''} by {member.mention} (reaction)"
+        else:
+            undone = await automod_hits.mark_false_positive(self.bot, member.guild, hit, member)
+            line = f"False positive by {member.mention} (reaction)" + (f" ({', '.join(undone)})" if undone else "")
+            channel = await mod_actions.resolve_channel(self.bot, payload.channel_id)
+            if channel is not None and hasattr(channel, "get_partial_message"):
+                flagged = channel.get_partial_message(payload.message_id)
+                for emoji, user in (
+                    (automod_hits.SCAM_AI_LEARN_EMOJI, self.bot.user),
+                    (automod_hits.SCAM_AI_DISMISS_EMOJI, self.bot.user),
+                    (automod_hits.SCAM_AI_DISMISS_EMOJI, member),
+                ):
+                    try:
+                        await flagged.remove_reaction(emoji, user)
+                    except discord.HTTPException:
+                        pass
+        await _mark_handled(await self._alert_for(hit), line, None)
+
+    async def _alert_for(self, hit: automod_hits.AutomodHit) -> discord.Message | None:
+        channel_id = self.settings.moderation_log_channel_id
+        if hit.alert_message_id is None or channel_id is None:
+            return None
+        channel = await mod_actions.resolve_channel(self.bot, channel_id)
+        try:
+            return await channel.fetch_message(hit.alert_message_id) if channel is not None else None
+        except discord.HTTPException:
+            return None
+
     async def _staff(self, interaction: discord.Interaction, permission: str) -> bool:
         guild = interaction.guild
         if guild is None or guild.id != self.settings.panel_guild_id:

@@ -35,6 +35,7 @@ FEATURE_LABELS: dict[str, str] = {
     "staff_draft_escalation": "Staff draft escalations",
     "staff_draft_draft": "Staff draft drafts (replaced)",
     "image_reading": "Screenshot reading",
+    "scam_image_ai": "Scam screenshot checks (automod)",
     "ticket_intake": "Ticket form triage",
     "ticket_solved_check": "Ticket \"is it solved?\" check",
     "ticket_summary": "Ticket close summaries",

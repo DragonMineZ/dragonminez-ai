@@ -520,6 +520,11 @@ CREATE INDEX IF NOT EXISTS idx_automod_hits_created
 CREATE UNIQUE INDEX IF NOT EXISTS idx_automod_hits_alert
     ON automod_hits (alert_message_id) WHERE alert_message_id IS NOT NULL;
 
+-- The flagged message, for hits staff resolve by reacting on it (scam_image_ai).
+ALTER TABLE automod_hits ADD COLUMN IF NOT EXISTS message_id BIGINT;
+CREATE INDEX IF NOT EXISTS idx_automod_hits_message
+    ON automod_hits (message_id) WHERE message_id IS NOT NULL;
+
 -- Known scam images as 64-bit dHashes (stored signed).
 CREATE TABLE IF NOT EXISTS scam_image_hashes (
     id           BIGSERIAL PRIMARY KEY,

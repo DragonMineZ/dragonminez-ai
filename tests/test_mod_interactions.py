@@ -1,3 +1,4 @@
+from dataclasses import replace
 import json
 import os
 import unittest
@@ -481,6 +482,64 @@ class LearnActionTests(Base):
             modal.text.value = "raiding"
             await modal.callback(self.modal_interaction(admin, guild=self.guild))
         confirm.assert_awaited_once_with(hit, 2, learn=False)
+
+
+class ScamReactionTests(Base):
+    async def asyncSetUp(self):
+        await super().asyncSetUp()
+        self.settings.moderation_log_channel_id = 900
+        self.bot.user = SimpleNamespace(id=1)
+        self.alert = staff_message(quick_action_buttons(5, actions=("learn", "falsepos"), message=(600, 700)))
+        self.flagged = SimpleNamespace(delete=AsyncMock(), remove_reaction=AsyncMock())
+        self.log_channel = SimpleNamespace(fetch_message=AsyncMock(return_value=self.alert))
+        image_channel = SimpleNamespace(get_partial_message=lambda message_id: self.flagged)
+        channels = {600: image_channel, 900: self.log_channel}
+        patcher = patch("bulmaai.services.mod_actions.resolve_channel", AsyncMock(side_effect=lambda _bot, cid: channels[cid]))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def payload(self, emoji, member):
+        return SimpleNamespace(emoji=emoji, member=member, guild_id=GUILD_ID, channel_id=600, message_id=700)
+
+    async def test_staff_trash_reaction_deletes_and_learns(self):
+        moderator = self.member(2, MOD_ROLE)
+        hit = automod_hit(11, image_hashes=(1,))
+        with (
+            patch("bulmaai.services.automod_hits.hit_for_message", AsyncMock(return_value=hit)),
+            patch(MARK_CONFIRMED, AsyncMock(return_value=1)) as confirm,
+        ):
+            await self.cog.on_raw_reaction_add(self.payload("🗑️", moderator))
+        self.flagged.delete.assert_awaited_once()
+        confirm.assert_awaited_once_with(hit, 2, learn=True)
+        self.assertEqual(handled(self.alert), "Deleted & learned 1 image by <@2> (reaction)")
+
+    async def test_staff_check_reaction_dismisses_and_clears_the_reactions(self):
+        moderator = self.member(2, MOD_ROLE)
+        hit = automod_hit(11, image_hashes=(1,))
+        with (
+            patch("bulmaai.services.automod_hits.hit_for_message", AsyncMock(return_value=hit)),
+            patch(MARK_FALSE_POSITIVE, AsyncMock(return_value=[])) as falsepos,
+        ):
+            await self.cog.on_raw_reaction_add(self.payload("✅", moderator))
+        falsepos.assert_awaited_once()
+        self.flagged.delete.assert_not_awaited()
+        self.assertEqual(self.flagged.remove_reaction.await_count, 3)
+        self.assertEqual(handled(self.alert), "False positive by <@2> (reaction)")
+
+    async def test_members_handled_hits_and_other_emoji_are_ignored(self):
+        handled_hit = replace(automod_hit(11), outcome="confirmed")
+        for emoji, member, hit in (
+            ("🗑️", self.member(3), automod_hit(11)),
+            ("🗑️", self.member(2, MOD_ROLE), handled_hit),
+            ("👍", self.member(2, MOD_ROLE), automod_hit(11)),
+        ):
+            with (
+                patch("bulmaai.services.automod_hits.hit_for_message", AsyncMock(return_value=hit)),
+                patch(MARK_CONFIRMED, AsyncMock()) as confirm,
+            ):
+                await self.cog.on_raw_reaction_add(self.payload(emoji, member))
+            confirm.assert_not_awaited()
+        self.flagged.delete.assert_not_awaited()
 
 
 class TuneTests(Base):

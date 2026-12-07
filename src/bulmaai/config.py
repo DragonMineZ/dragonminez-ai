@@ -595,6 +595,10 @@ class Settings:
     # Shadow mode while the list is new: a match only posts a review alert (Delete & learn / Dismiss).
     moderation_scam_images_enforce: bool = False
     moderation_scam_image_distance: int = 6
+    # Images no known hash matched, from members who joined within this many days (0 = everyone), are read by
+    # ai_vision_model; a scam screenshot only alerts staff, whose "Delete & learn" adds it to the hash list.
+    moderation_scam_image_ai_enabled: bool = True
+    moderation_scam_image_ai_member_days: int = 14
     # Weekly digest, Mondays; empty channel = the text channel named staff-general.
     moderation_digest_enabled: bool = True
     moderation_digest_channel_id: int | None = None

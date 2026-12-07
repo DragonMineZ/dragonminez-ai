@@ -11,7 +11,7 @@ import discord
 from discord.ext import commands, tasks
 
 from bulmaai.config import Settings
-from bulmaai.services import automod_hits, mod_actions, mod_cases, scam_images
+from bulmaai.services import ai_budget, automod_hits, mod_actions, mod_cases, scam_images
 from bulmaai.services.mod_actions import ModActionError
 from bulmaai.services.phishdestroy import PhishDestroyClient, PhishDestroyUnavailable, PhishDestroyVerdict
 from bulmaai.services.moderation import (
@@ -63,6 +63,12 @@ LOG_UPDATE_DEBOUNCE_SECONDS = 5
 # ponytail: fixed settle delay; move to Settings if mods want to tune it.
 IMAGE_BURST_CONFIRM_SECONDS = 8
 IMAGE_BURST_REASON = "image burst"
+SCAM_AI_REASON = "scam_image_ai"
+SCAM_AI_MIN_CONFIDENCE = 0.7  # flagged: alert + 🗑️/✅ reactions for staff
+SCAM_AI_AUTO_CONFIDENCE = 0.9  # deleted and learned straight away
+# ponytail: in-memory cap on AI image reads per member, so one flood can't drain the AI budget.
+SCAM_AI_PER_USER = 3
+SCAM_AI_WINDOW_SECONDS = 600
 # ponytail: fixed 10-minute timeout for a human escalated by repeated content-filter hits;
 # spam-bot-shaped incidents (image/link burst, cross-channel duplicate_spam) keep the long one.
 HUMAN_ESCALATION_TIMEOUT_SECONDS = 600
@@ -154,6 +160,8 @@ class ModerationCog(ReloadableCog):
         self._everyone_ping_events: dict[tuple[int, int], list[float]] = defaultdict(list)
         self._recent_images: dict[tuple[int, int], dict[int, ImagePost]] = {}
         self._pending_image_bursts: dict[tuple[int, int], list[discord.Message]] = {}
+        self._scam_ai_reads: dict[int, list[float]] = {}
+        self._scam_ai_tasks: set[asyncio.Task] = set()
         settings = self._settings()
         self._phishdestroy: PhishDestroyClient | None = None
         self._phishdestroy_down = False
@@ -1101,6 +1109,70 @@ class ModerationCog(ReloadableCog):
             incident = self._incidents.get((message.guild.id, message.author.id))
             if incident is not None:
                 await self._add_image_hashes(incident, (scam_hash_value,))
+        elif not is_edit and decision.action is ModerationAction.ALLOW:
+            attachment = self._scam_ai_target(message, off)
+            if attachment is not None:
+                task = asyncio.create_task(self._scam_ai_check(message, attachment))
+                self._scam_ai_tasks.add(task)
+                task.add_done_callback(self._scam_ai_tasks.discard)
+
+    def _scam_ai_target(self, message: discord.Message, off: frozenset[str]) -> discord.Attachment | None:
+        """The image to have the AI read: the first hashable one, from a newer member, within the per-member cap."""
+        settings = self._settings()
+        if not settings.moderation_scam_image_ai_enabled or SCAM_AI_REASON in off or ai_budget.is_paused(settings):
+            return None
+        attachment = next((a for a in message.attachments if scam_images.is_hashable(a)), None)
+        if attachment is None:
+            return None
+        days = settings.moderation_scam_image_ai_member_days
+        joined = getattr(message.author, "joined_at", None)
+        if days > 0 and (joined is None or discord.utils.utcnow() - joined > timedelta(days=days)):
+            return None
+        now = time.monotonic()
+        if len(self._scam_ai_reads) > 1000:
+            self._scam_ai_reads = {
+                user: times for user, times in self._scam_ai_reads.items() if now - times[-1] < SCAM_AI_WINDOW_SECONDS
+            }
+        reads = [at for at in self._scam_ai_reads.get(message.author.id, ()) if now - at < SCAM_AI_WINDOW_SECONDS]
+        if len(reads) >= SCAM_AI_PER_USER:
+            return None
+        self._scam_ai_reads[message.author.id] = [*reads, now]
+        return attachment
+
+    async def _scam_ai_check(self, message: discord.Message, attachment: discord.Attachment) -> None:
+        """A sure scam read (SCAM_AI_AUTO_CONFIDENCE) is deleted and its image learned at once. A likely one only
+        alerts, and Bulma reacts on the image: a staff member's 🗑️ deletes and learns it, ✅ dismisses it
+        (cogs/mod_interactions.on_raw_reaction_add), same as the alert's buttons."""
+        try:
+            data = await scam_images.fetch_preview(attachment)
+            read = await scam_images.ai_read(data, model=self._settings().ai_vision_model) if data else None
+        except Exception:
+            log.info("Scam image AI read failed", exc_info=True, extra={"event": "scam_image_ai_failed"})
+            return
+        if read is None or not read.scam or read.confidence < SCAM_AI_MIN_CONFIDENCE:
+            return
+        sure = read.confidence >= SCAM_AI_AUTO_CONFIDENCE
+        value = scam_images.dhash(data)  # from the copy already fetched: a delete may take the original away
+        quoted = defang(discord.utils.escape_markdown(" ".join(read.text.split()))) or "no text"
+        decision = ModerationDecision(
+            action=ModerationAction.DELETE if sure else ModerationAction.ALERT,
+            reason=SCAM_AI_REASON,
+            details=f"AI reads a {read.kind.replace('_', ' ')} scam screenshot ({read.confidence:.0%} sure): {quoted}",
+        )
+        await self._apply_decision(message, decision)
+        incident = self._incidents.get((message.guild.id, message.author.id))
+        if incident is None or incident.hit_id is None or value is None:
+            return
+        await self._add_image_hashes(incident, (value,))
+        if sure:
+            await self._auto_learn(incident)
+            return
+        await self._update_hit_best_effort(incident.hit_id, message_id=message.id)
+        try:
+            for emoji in (automod_hits.SCAM_AI_LEARN_EMOJI, automod_hits.SCAM_AI_DISMISS_EMOJI):
+                await message.add_reaction(emoji)
+        except discord.HTTPException:
+            log.info("Couldn't react on a flagged scam image", exc_info=True, extra={"event": "scam_image_ai_react_failed"})
 
     async def _evaluate_scam_images(
         self, message: discord.Message, off: frozenset[str] | None = None
@@ -1117,14 +1189,13 @@ class ModerationCog(ReloadableCog):
         hashable = [attachment for attachment in message.attachments if scam_images.is_hashable(attachment)]
         if not hashable:
             return None
-        hashes = await asyncio.gather(*(scam_images.hash_attachment(attachment) for attachment in hashable))
-        for value in hashes:
-            if value is None:
+        images = await asyncio.gather(*(scam_images.hash_variants(attachment) for attachment in hashable))
+        for variants in images:
+            found = scam_images.match_any(variants, settings.moderation_scam_image_distance)
+            if found is None:
                 continue
-            hash_id = scam_images.match(value, settings.moderation_scam_image_distance)
-            if hash_id is None:
-                continue
-            bits = scam_images.distance(scam_images._hashes[hash_id], value)
+            hash_id, bits = found
+            value = variants[0]
             try:
                 await scam_images.note_hit(hash_id)
             except Exception:
@@ -1219,11 +1290,20 @@ class ModerationCog(ReloadableCog):
         await self._inspect_message(message)
 
     async def on_startup(self) -> None:
-        try:
-            count = await scam_images.load()
-        except Exception:
-            log.exception("Failed to load scam image hashes", extra={"event": "scam_images_load_failed"})
-            return
+        self._scam_load_task = asyncio.create_task(self._load_scam_images())
+
+    async def _load_scam_images(self) -> None:
+        # An empty list switches the image check off, so a failed load keeps retrying instead of leaving it off.
+        for attempt in range(1, 11):
+            try:
+                count = await scam_images.load()
+                break
+            except Exception:
+                if attempt == 10:
+                    log.exception("Failed to load scam image hashes", extra={"event": "scam_images_load_failed"})
+                    return
+                log.info("Scam image hashes not loaded yet, retrying", exc_info=True)
+                await asyncio.sleep(30)
         log.info(
             "Loaded %d known scam image hash(es)",
             count,
@@ -1232,6 +1312,10 @@ class ModerationCog(ReloadableCog):
 
     async def on_shutdown(self) -> None:
         self.recover_phishdestroy.cancel()
+        if getattr(self, "_scam_load_task", None) is not None:
+            self._scam_load_task.cancel()
+        for task in tuple(self._scam_ai_tasks):
+            task.cancel()
         # An incident only drops out of _incidents minutes after its last hit, long after its debounced
         # flush finished, so walking the live ones reaches every pending log update.
         for incident in self._incidents.values():

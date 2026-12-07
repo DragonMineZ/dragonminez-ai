@@ -101,6 +101,8 @@ META: dict[str, tuple[str, str, str]] = {
     "moderation_scam_images_enabled": ("automod", "Scam images", "Matches posted images against the saved scam pictures by image hash."),
     "moderation_scam_images_enforce": ("automod", "Scam images: delete", "Deletes scam-image matches; off only posts a review alert."),
     "moderation_scam_image_distance": ("automod", "Scam images: match distance", "How many bits (out of 64) an image hash may differ and still match; lower is stricter."),
+    "moderation_scam_image_ai_enabled": ("automod", "Scam screenshots (AI)", "Haiku reads images from newer members that match no known scam image and alerts staff about scam screenshots."),
+    "moderation_scam_image_ai_member_days": ("automod", "Scam screenshots (AI): joined within", "Only images from members who joined within this many days are read; 0 reads everyone's."),
     "phishdestroy_enabled": ("automod", "PhishDestroy checks", "Checks posted link domains against the PhishDestroy threat list."),
     "phishdestroy_action": ("automod", "PhishDestroy action", "What to do with a flagged link: alert (staff only) or delete."),
     "phishdestroy_timeout_seconds": ("automod", "PhishDestroy timeout", "Seconds to wait for a PhishDestroy lookup."),

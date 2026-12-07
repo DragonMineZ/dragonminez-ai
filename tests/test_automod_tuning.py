@@ -21,7 +21,12 @@ def png(pattern: str, *, resize_to=None, fmt="PNG") -> bytes:
     image = Image.new("L", (300, 200))
     for x in range(300):
         for y in range(200):
-            value = (x * 255 // 300) if pattern == "gradient" else (255 if (x // 30 + y // 30) % 2 else 0)
+            if pattern == "gradient":
+                value = x * 255 // 300
+            elif pattern == "poster":
+                value = 230 if 60 < x < 240 and 40 < y < 160 and (x // 25 + y // 20) % 3 == 0 else (x * 3 + y) % 256
+            else:
+                value = 255 if (x // 30 + y // 30) % 2 else 0
             image.putpixel((x, y), value)
     if resize_to:
         image = image.resize(resize_to)
@@ -30,16 +35,63 @@ def png(pattern: str, *, resize_to=None, fmt="PNG") -> bytes:
     return buffer.getvalue()
 
 
+class AiReadTests(unittest.IsolatedAsyncioTestCase):
+    async def _read(self, text: str):
+        response = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)])
+        create = AsyncMock(return_value=response)
+        with (
+            patch.object(scam_images.ai_client.client.messages, "create", create),
+            patch("bulmaai.services.ai_budget.record_response") as record,
+        ):
+            result = await scam_images.ai_read(png("poster"), model="claude-haiku-5-5")
+        record.assert_called_once_with(response, "scam_image_ai")
+        self.assertEqual(create.await_args.kwargs["messages"][0]["content"][0]["source"]["media_type"], "image/jpeg")
+        return result
+
+    async def test_parses_and_clamps_the_answer(self):
+        read = await self._read('{"scam": true, "kind": "made_up", "confidence": 3, "text": "WIN50"}')
+        self.assertEqual(read, scam_images.AiRead(scam=True, kind="other_scam", confidence=1.0, text="WIN50"))
+
+    async def test_unparsable_answer_is_none(self):
+        self.assertIsNone(await self._read("not json"))
+
+    async def test_undecodable_image_skips_the_call(self):
+        with patch.object(scam_images.ai_client.client.messages, "create", AsyncMock()) as create:
+            self.assertIsNone(await scam_images.ai_read(b"nope", model="m"))
+        create.assert_not_awaited()
+
+
 class DHashTests(unittest.TestCase):
     def test_resized_copy_matches_and_different_image_does_not(self):
-        original = scam_images.dhash(png("checker"))
-        resized = scam_images.dhash(png("checker", resize_to=(150, 100), fmt="JPEG"))  # smaller and re-encoded
-        other = scam_images.dhash(png("gradient"))
-        self.assertLessEqual(scam_images.distance(original, resized), 6)
-        self.assertGreater(scam_images.distance(original, other), 6)
+        known = scam_images.dhash(png("poster"))
+        resized = scam_images.dhash_variants(png("poster", resize_to=(150, 100), fmt="JPEG"))  # smaller, re-encoded
+        other = scam_images.dhash_variants(png("checker"))
+        with patch.dict(scam_images._hashes, {1: known}, clear=True):
+            self.assertEqual(scam_images.match_any(resized, 6)[0], 1)
+            self.assertIsNone(scam_images.match_any(other, 6))
+
+    def test_flat_hashes_never_match(self):
+        with patch.dict(scam_images._hashes, {1: 0}, clear=True):
+            self.assertIsNone(scam_images.match_any((0, 1), 6))
 
     def test_garbage_bytes_are_not_an_image(self):
         self.assertIsNone(scam_images.dhash(b"not an image"))
+        self.assertEqual(scam_images.dhash_variants(b"not an image"), ())
+
+    def test_framed_and_edge_cropped_copies_still_match(self):
+        original = Image.open(io.BytesIO(png("poster")))
+        framed = Image.new("L", (380, 280), 255)
+        framed.paste(original, (40, 40))
+        cropped = original.crop((30, 20, 270, 180))
+        known = scam_images.dhash(png("poster"))
+        other = scam_images.dhash(png("gradient"))
+        with patch.dict(scam_images._hashes, {1: known, 2: other}, clear=True):
+            for copy in (framed, cropped):
+                buffer = io.BytesIO()
+                copy.save(buffer, format="PNG")
+                found = scam_images.match_any(scam_images.dhash_variants(buffer.getvalue()), 6)
+                self.assertIsNotNone(found)
+                self.assertEqual(found[0], 1)
 
     def test_db_round_trip_of_high_bit_hashes(self):
         value = (1 << 64) - 5

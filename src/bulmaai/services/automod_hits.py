@@ -12,9 +12,12 @@ from bulmaai.services import mod_actions, mod_cases, scam_images
 
 FALSE_POSITIVE = "false_positive"
 CONFIRMED = "confirmed"
-_UPDATABLE = {"action", "details", "alert_message_id", "warn_case_id", "timed_out", "image_hashes"}
+_UPDATABLE = {"action", "details", "alert_message_id", "warn_case_id", "timed_out", "image_hashes", "message_id"}
 
 # ponytail: suggest once a filter has 3+ false positives making up 20%+ of its hits; tune here if noisy.
+# Bulma's reactions on a scam_image_ai flagged image: a staff member's click on one resolves the hit.
+SCAM_AI_LEARN_EMOJI = "🗑️"
+SCAM_AI_DISMISS_EMOJI = "✅"
 MIN_FALSE_POSITIVES = 3
 MIN_FALSE_POSITIVE_RATE = 0.2
 # filter reason -> (setting, how to loosen it)
@@ -35,6 +38,7 @@ _NOTES = {
     "banned_word": "Review moderation_banned_words; a wildcard may be matching normal words.",
     "blocked_domain": "Review moderation_blocked_domains.",
     "phishdestroy_domain": "Use the Allowlist button on false positives to exempt a domain.",
+    "scam_image_ai": "Lower moderation_scam_image_ai_member_days, or turn the AI screenshot check off.",
     "suspicious_shortener": "Shortener hits only alert; allowlist a shortener you trust.",
     "discord_invite": "Consider moderation_block_discord_invites = false, or excluding that channel.",
 }
@@ -152,6 +156,15 @@ async def get_hit(hit_id: int) -> AutomodHit | None:
 async def hit_for_alert(alert_message_id: int) -> AutomodHit | None:
     pool = await get_pool()
     row = await pool.fetchrow("SELECT * FROM automod_hits WHERE alert_message_id = $1", alert_message_id)
+    return _hit(row) if row else None
+
+
+async def hit_for_message(message_id: int) -> AutomodHit | None:
+    """The newest hit on a flagged message (set for hits staff resolve by reacting on it)."""
+    pool = await get_pool()
+    row = await pool.fetchrow(
+        "SELECT * FROM automod_hits WHERE message_id = $1 ORDER BY id DESC LIMIT 1", message_id
+    )
     return _hit(row) if row else None
 
 

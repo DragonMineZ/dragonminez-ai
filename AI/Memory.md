@@ -65,6 +65,7 @@ Lasting decisions and prohibitions. This is not a changelog or task log: record 
 - Code blocks are exempt from the emoji and newline filters (users paste crash logs).
 - The excessive-caps filter was removed on 2026-10-11 at Bruno's request. Don't re-add it.
 - Scam images stay in shadow mode (`moderation_scam_images_enforce=False`) until the user says otherwise. Learning happens only on an explicit staff click.
+- The AI screenshot check (`scam_image_ai`, Bruno, 2026-12-06): 70%+ sure flags it (alert, plus Bulma's 🗑️/✅ reactions on the image: a Moderator+'s 🗑️ deletes and learns it, ✅ dismisses it as a false positive); 90%+ deletes it and learns the image at once. It never warns or times out. No honeypot channel.
 - Grants work only in the main guild (and the dev guild) (`permissions.in_main_guild`).
   - `/database` is Bruno-only.
   - GitHub PR merge/close needs panel ADMIN; issue actions need staff.

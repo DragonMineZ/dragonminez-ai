@@ -132,6 +132,20 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
             tier=Tier.HELPER, member=SimpleNamespace(id=5), guild=SimpleNamespace(id=1), origin="discord",
         )
 
+    async def test_case_history_names_the_moderator(self) -> None:
+        mod = SimpleNamespace(display_name="sinorox")
+        ctx = self._ctx()
+        ctx.guild = SimpleNamespace(id=1, get_member=lambda uid: mod if uid == 42 else None)
+        ctx.bot = SimpleNamespace(get_user=lambda uid: None)
+        cases = [
+            SimpleNamespace(id=1, action="ban", reason="x", moderator_id=42, source="discord", created_at=None, active=True),
+            SimpleNamespace(id=2, action="verbal", reason="y", moderator_id=9, source="automod", created_at=None, active=True),
+            SimpleNamespace(id=3, action="warn", reason="z", moderator_id=77, source="panel", created_at=None, active=True),
+        ]
+        with patch.object(staff_tools, "_find_user", AsyncMock(return_value=(5, None, "taco"))),                 patch.object(staff_tools.mod_cases, "list_cases", AsyncMock(return_value=cases)):
+            result = await staff_tools._case_history({"user": "5"}, ctx)
+        self.assertEqual([c["moderator"] for c in result["cases"]], ["sinorox (42)", "automod", "unknown (77)"])
+
     async def test_reads_run_at_once(self) -> None:
         with patch.object(notion, "query_tracker", AsyncMock(return_value=[{"title": "Crash"}])) as query:
             result = await staff_tools.run_tool("notion_tracker", {"status": "in progress"}, self._ctx())

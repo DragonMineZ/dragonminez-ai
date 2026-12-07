@@ -551,11 +551,13 @@ class TicketsCog(ReloadableCog):
         files: list[discord.File] | None = None,
         language: str | None = None,
         team_only: bool = False,
+        topic: str | None = None,
     ) -> discord.TextChannel | None:
         """owner: open it for someone else (staff acting for a bug reporter). files go in right after the welcome,
         before the AI reads the ticket. language: the form's language (the panel's: their one language role or their
         pick), which is the ticket's support language; without it, a single language role decides, else the form's
-        text (the welcome card's select switches it). team_only: no AI answer and the AI off (a perk claim). Returns the channel, or None after telling the clicker why
+        text (the welcome card's select switches it). team_only: no AI answer and the AI off (a perk claim). topic: the
+        channel name's topic instead of the AI's (a perk claim's perk). Returns the channel, or None after telling the clicker why
         not (in language, else the clicker's role language)."""
         guild, member, settings = interaction.guild, owner or interaction.user, self.settings
         # invisible=False: a modal submit's default ("invisible") defer would edit the public panel message instead.
@@ -589,12 +591,12 @@ class TicketsCog(ReloadableCog):
             parent = guild.get_channel(settings.ai_ticket_category_id) if settings.ai_ticket_category_id else None
             if not isinstance(parent, discord.CategoryChannel):
                 raise RuntimeError("ai_ticket_category_id is not a category channel")
-            name = open_channel_name(intake.channel_slug, ticket.ticket_id)
+            name = open_channel_name(category.prefix, topic or intake.channel_slug, ticket.ticket_id)
             channel = await guild.create_text_channel(
                 name,
                 category=parent,
                 overwrites=build_overwrites(guild, member, settings, mod_only=category.mod_only),
-                topic=f"Ticket #{ticket.ticket_id:04d} · {category.key} · owner {member.id}",
+                topic=f"{category.emoji} {category.name} · Ticket #{ticket.ticket_id:04d} · {member.mention}",
                 reason=f"Ticket #{ticket.ticket_id:04d} opened",
             )
             dm_sent = await self._dm_created(member, ticket.ticket_id, category, channel, language)
@@ -702,7 +704,7 @@ class TicketsCog(ReloadableCog):
     async def _triage(self, category: TicketCategory, answers: list[tuple[str, str]], ticket: Ticket) -> TicketIntake:
         """AI picks the channel name and language; any failure just falls back to the category defaults."""
         settings = self.settings
-        fallback = TicketIntake(channel_slug=category.fallback_slug, language=ticket.language, summary="")
+        fallback = TicketIntake(channel_slug="", language=ticket.language, summary="")
         if ai_budget.is_paused(settings):
             return fallback
         try:
@@ -710,7 +712,7 @@ class TicketsCog(ReloadableCog):
                 category.name,
                 answers,
                 model=settings.ai_ticket_summary_model,
-                fallback_slug=category.fallback_slug,
+                fallback_slug="",
             )
         except Exception:
             log.exception("Ticket intake triage failed", extra={"ticket_id": ticket.ticket_id})
@@ -790,7 +792,7 @@ class TicketsCog(ReloadableCog):
             channel,
         )
         await self._move(channel, self.settings.ai_ticket_category_id)
-        await self._rename(channel, ticket.channel_name or open_channel_name("ticket", ticket.ticket_id))
+        await self._rename(channel, ticket.channel_name or open_channel_name("ticket", "", ticket.ticket_id))
         await self._set_buttons(channel, ticket, control_row(self._ai_enabled(channel.id), ticket.language))
         await self._safely(
             channel.send(
@@ -969,7 +971,8 @@ class TicketsCog(ReloadableCog):
                 log.info("Could not carry a perk reference over", extra={"user_id": interaction.user.id})
         try:
             channel = await self.create_ticket(
-                interaction, CATEGORIES[PATREON_CATEGORY_KEY], answers, files=files, language=language, team_only=True
+                interaction, CATEGORIES[PATREON_CATEGORY_KEY], answers, files=files, language=language, team_only=True,
+                topic=perk.replace("_", "-"),
             )
         except BaseException:
             await patreon_perks.release(claim_id)  # never leave a claim without a ticket blocking the perk
@@ -1579,7 +1582,9 @@ class TicketsCog(ReloadableCog):
     def _preview(self, channel: discord.TextChannel, message_count: int) -> dict:
         topic = channel.topic or ""
         number = re.search(r"#(\d+)", topic)
-        category = next((c for c in CATEGORIES.values() if f"· {c.key} ·" in topic), None)
+        category = next(
+            (c for c in CATEGORIES.values() if f"{c.emoji} {c.name} ·" in topic or f"· {c.key} ·" in topic), None
+        )
         title = f"Ticket #{number.group(1)}" if number else f"#{channel.name}"
         parts = [f"{category.emoji} {category.name}" if category else None, f"{message_count} messages"]
         return {

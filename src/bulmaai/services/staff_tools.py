@@ -131,6 +131,14 @@ async def _find_user(ctx: ToolContext, raw: Any) -> tuple[int, discord.Member | 
     return member.id, member, member.display_name
 
 
+def _who(ctx: ToolContext, user_id: int | None) -> str | None:
+    """A cached member's or user's name with their id, so answers can name moderators; just the id when unknown."""
+    if not user_id:
+        return None
+    person = ctx.guild.get_member(user_id) or ctx.bot.get_user(user_id)
+    return _label(user_id, person.display_name if person else "unknown")
+
+
 def _label(user_id: int, name: str) -> str:
     return f"{discord.utils.escape_markdown(name)} ({user_id})"
 
@@ -253,7 +261,7 @@ async def _case_history(args: dict, ctx: ToolContext) -> dict:
                 "case": case.id,
                 "action": case.action,
                 "reason": _s(case.reason, 200),
-                "moderator_id": case.moderator_id,
+                "moderator": "automod" if case.source == "automod" else _who(ctx, case.moderator_id),
                 "source": case.source,
                 "date": _day(case.created_at),
                 "active": case.active,
@@ -263,16 +271,16 @@ async def _case_history(args: dict, ctx: ToolContext) -> dict:
     }
 
 
-def _ticket_row(ticket: tickets.Ticket) -> dict:
+def _ticket_row(ticket: tickets.Ticket, ctx: ToolContext) -> dict:
     return {
         "ticket": ticket.ticket_id,
         "channel_id": ticket.channel_id,
-        "owner_id": ticket.owner_id,
+        "owner": _who(ctx, ticket.owner_id),
         "category": ticket.category,
         "status": ticket.status,
         "language": ticket.language,
         "opened": _day(ticket.created_at),
-        "claimed_by": ticket.claimed_by,
+        "claimed_by": _who(ctx, ticket.claimed_by),
     }
 
 
@@ -291,12 +299,12 @@ async def _open_tickets(args: dict, ctx: ToolContext) -> dict:
         and (ctx.tier >= Tier.MODERATOR or not is_mod_only(ticket.category))
     ]
     rows.sort(key=lambda ticket: ticket.created_at)
-    return {"open_tickets": len(rows), "tickets": [_ticket_row(ticket) for ticket in rows[:LIST_CAP]]}
+    return {"open_tickets": len(rows), "tickets": [_ticket_row(ticket, ctx) for ticket in rows[:LIST_CAP]]}
 
 
 async def _ticket_info(args: dict, ctx: ToolContext) -> dict:
     ticket, _ = await _find_ticket(ctx, args.get("ticket"))
-    info = _ticket_row(ticket)
+    info = _ticket_row(ticket, ctx)
     info.update(closed=_day(ticket.closed_at), closed_by=ticket.closed_by, close_reason=_s(ticket.close_reason, 200))
     return info
 

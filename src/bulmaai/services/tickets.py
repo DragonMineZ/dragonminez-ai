@@ -23,6 +23,7 @@ _COLUMNS = (
     "control_message_id, claimed_by, closed_by, close_reason, created_at, closed_at, closed_periods, delete_at, translate"
 )
 _MAX_SLUG_LENGTH = 40
+_MAX_TOPIC_LENGTH = 20
 
 # A closed stretch: (closed at, re-opened at), or (closed at, None) while it still is.
 Span = tuple[datetime, datetime | None]
@@ -115,8 +116,15 @@ def sanitize_slug(raw: str, fallback: str) -> str:
     return slug or fallback
 
 
-def open_channel_name(slug: str, ticket_id: int) -> str:
-    return f"{slug}-{ticket_id:04d}"
+def open_channel_name(prefix: str, topic: str, ticket_id: int) -> str:
+    """prefix-topic-0042: the category's prefix, a short topic (cut at a dash, never repeating the prefix), the number."""
+    words = [word for word in topic.split("-") if word and word != prefix]
+    short = ""
+    for word in words:
+        if len(short) + len(word) + 1 > _MAX_TOPIC_LENGTH:
+            break
+        short = f"{short}-{word}" if short else word
+    return "-".join(part for part in (prefix, short, f"{ticket_id:04d}") if part)
 
 
 def closed_channel_name(ticket_id: int) -> str:

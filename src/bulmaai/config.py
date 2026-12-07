@@ -187,10 +187,11 @@ DEFAULT_AI_SUPPORT_DEBOUNCE_SECONDS = 1.5
 DEFAULT_AI_TICKET_RESOLVE_MIN_CONFIDENCE = 0.6
 DEFAULT_AI_TICKET_RESOLVE_PROMPT_EXPONENT = 3.0
 DEFAULT_AI_STAFF_TASK_USER_IDS: Sequence[int] = (348174141121101824,)  # Bruno; add Shokkoh and Yuseix in the panel
-# discord id=notion user id; the person who confirms a Staff Bulma Tracker item becomes its Owner. Add Shokkoh in the panel.
+# discord id=notion user id; the person who confirms a Staff Bulma Tracker item becomes its Owner.
 DEFAULT_NOTION_OWNER_IDS: Sequence[str] = (
     "348174141121101824=357d872b-594c-814c-8f03-0002b20b3126",  # Bruno
     "403023260012249089=367d872b-594c-81cb-9786-000226d369f8",  # Yuseix
+    "769451230190895135=367d872b-594c-8195-94a0-000213f041c9",  # Shokkoh
 )
 DEFAULT_AI_TICKET_ESCALATION_ROLE_IDS: Sequence[int] = (1341595261960589343,)  # DMZ Helper
 DEFAULT_MESSAGE_PRESETS_PATH = "data/message_presets.json"

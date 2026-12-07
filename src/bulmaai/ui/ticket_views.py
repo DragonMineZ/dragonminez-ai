@@ -256,7 +256,8 @@ class CategoryText:
 class TicketCategory:
     key: str
     emoji: str
-    fallback_slug: str
+    # Channel names start with it: patreon-clothing-0228.
+    prefix: str
     ai_reply: bool
     fields: tuple[FormField, ...]
     # Moderators and up only: Helpers don't see the channel, and an escalation pings moderators instead of helpers.
@@ -291,7 +292,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="bug",
             color=0xE74C3C,
             emoji="⚙️",
-            fallback_slug="bug",
+            prefix="bug",
             ai_reply=True,
             fields=(
                 FormField(),
@@ -305,7 +306,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="patreon",
             color=0xF96854,
             emoji="💎",
-            fallback_slug="patreon",
+            prefix="patreon",
             ai_reply=True,
             fields=(FormField(), FormField(), FormField(paragraph=True, max_length=1000)),
         ),
@@ -313,7 +314,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="install",
             color=0x3498DB,
             emoji="📦",
-            fallback_slug="install",
+            prefix="install",
             ai_reply=True,
             fields=(FormField(), FormField(), FormField(paragraph=True, max_length=1000)),
         ),
@@ -321,7 +322,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="server",
             color=0x2ECC71,
             emoji="🖥️",
-            fallback_slug="server",
+            prefix="server",
             ai_reply=True,
             fields=(FormField(), FormField(), FormField(paragraph=True, max_length=1000)),
         ),
@@ -329,7 +330,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="report",
             color=0x992D22,
             emoji="🚨",
-            fallback_slug="report",
+            prefix="report",
             ai_reply=False,
             mod_only=True,
             fields=(
@@ -342,7 +343,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="appeal",
             color=0xF1C40F,
             emoji="⚖️",
-            fallback_slug="appeal",
+            prefix="appeal",
             ai_reply=False,
             mod_only=True,
             fields=(FormField(max_length=200), FormField(paragraph=True, max_length=1000)),
@@ -351,7 +352,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="partner",
             color=0x9B59B6,
             emoji="🤝",
-            fallback_slug="partner",
+            prefix="partner",
             ai_reply=False,
             translate_owner=False,
             fields=(FormField(max_length=200), FormField(), FormField(paragraph=True, max_length=1000)),
@@ -360,7 +361,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="contribute",
             color=0x1ABC9C,
             emoji="🙌",
-            fallback_slug="contribute",
+            prefix="contrib",
             ai_reply=False,
             translate_owner=False,
             hands_off=True,
@@ -374,7 +375,7 @@ CATEGORIES: dict[str, TicketCategory] = {
             key="other",
             color=0x95A5A6,
             emoji="💠",
-            fallback_slug="help",
+            prefix="help",
             ai_reply=True,
             fields=(FormField(), FormField(paragraph=True, max_length=1000)),
         ),

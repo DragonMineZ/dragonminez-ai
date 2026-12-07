@@ -135,7 +135,7 @@ class SubmitTests(unittest.IsolatedAsyncioTestCase):
         args, kwargs = done.cog.create_ticket.await_args
         self.assertEqual(args[1].key, "patreon")
         self.assertEqual(args[2], [("Perk", "Custom hairstyle (one time)"), ("Minecraft username", "Goku"), ("Details", "spiky, blue")])
-        self.assertEqual((kwargs["files"], kwargs["language"], kwargs["team_only"]), (["file"], "es", True))
+        self.assertEqual((kwargs["files"], kwargs["language"], kwargs["team_only"], kwargs["topic"]), (["file"], "es", True, "hairstyle"))
         done.attach.assert_awaited_once_with(7, 900)
         ping = done.channel.send.await_args.kwargs
         self.assertIn(f"<@{YUSEIX}>", text(ping["view"]))

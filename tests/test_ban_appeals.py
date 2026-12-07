@@ -304,6 +304,20 @@ class AppealRulesTests(unittest.TestCase):
 
 
 class AppealCardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_case_history_names_who_issued_each_case(self):
+        cases = [
+            SimpleNamespace(id=3903, action="ban", created_at=NOW, reason="disruptive", moderator_id=42, source="discord"),
+            SimpleNamespace(id=3902, action="verbal", created_at=NOW, reason=None, moderator_id=1, source="automod"),
+            SimpleNamespace(id=3901, action="note", created_at=NOW, reason=None, moderator_id=None, source="panel"),
+        ]
+        content = text(appeal_cards.appeal_card(appeal(), cases))
+        self.assertIn("#3903 ban", content)
+        self.assertIn(" by <@42>: disruptive", content)
+        self.assertIn("verbal", content)
+        self.assertIn(" by automod", content)
+        self.assertNotIn("<@1>", content)
+        self.assertNotIn("<@None>", content)
+
     async def test_open_card_quotes_defanged_text_and_has_buttons(self):
         view = appeal_cards.appeal_card(appeal(answers={"why": "@everyone see https://evil.example now"}))
         content = text(view)

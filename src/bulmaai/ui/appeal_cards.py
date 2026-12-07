@@ -74,6 +74,12 @@ def _ts(when, style: str = "R") -> str:
     return discord.utils.format_dt(when, style) if when else "unknown"
 
 
+def _issuer(case) -> str:
+    if case.source == "automod":
+        return " by automod"
+    return f" by <@{case.moderator_id}>" if case.moderator_id else ""
+
+
 def _history(cases) -> str:
     if not cases:
         return "**Case history** none"
@@ -81,7 +87,7 @@ def _history(cases) -> str:
     total = f"{len(cases)}+" if len(cases) >= 25 else str(len(cases))
     summary = ", ".join(f"{count} {action}" for action, count in counts.most_common())
     recent = [
-        f"-# #{case.id} {case.action} {_ts(case.created_at, 'd')}"
+        f"-# #{case.id} {case.action} {_ts(case.created_at, 'd')}{_issuer(case)}"
         + (f": {trim(discord.utils.escape_markdown(defang(case.reason)), 60)}" if case.reason else "")
         for case in cases[:5]
     ]

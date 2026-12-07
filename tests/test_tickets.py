@@ -113,7 +113,10 @@ class SlugTests(unittest.TestCase):
         self.assertFalse(db.sanitize_slug("a" * 39 + "-bbbb", "x").endswith("-"))
 
     def test_names_round_trip_the_number(self):
-        self.assertEqual(db.open_channel_name("crash", 42), "crash-0042")
+        self.assertEqual(db.open_channel_name("bug", "crash", 42), "bug-crash-0042")
+        self.assertEqual(db.open_channel_name("patreon", "patreon-clothing", 228), "patreon-clothing-0228")
+        self.assertEqual(db.open_channel_name("contrib", "3d-models-textures-buildings", 231), "contrib-3d-models-textures-0231")
+        self.assertEqual(db.open_channel_name("help", "", 7), "help-0007")
         self.assertEqual(db.closed_channel_name(42), "closed-0042")
 
 
@@ -1828,11 +1831,18 @@ class SupportLanguageTests(unittest.IsolatedAsyncioTestCase):
             ai_off=[c.args for c in ai_cog.set_ticket_ai_enabled.await_args_list],
             sends=channel.send.await_args_list,
             dm=texts(owner.send.await_args.kwargs["view"]),
+            created=guild.create_text_channel.await_args,
             owner=owner,
             welcome=welcome,
             pin_notice=pin_notice,
             translate=translate,
         )
+
+    async def test_channel_name_and_topic_are_short(self):
+        made = await self.create(EN_ROLE)
+        args, kwargs = made.created
+        self.assertEqual(args[0], "bug-crash-0042")
+        self.assertEqual(kwargs["topic"], f"⚙️ Game-Breaking Bug · Ticket #0042 · {made.owner.mention}")
 
     async def test_the_welcome_card_is_pinned_and_the_pin_notice_removed(self):
         made = await self.create(EN_ROLE)

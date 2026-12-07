@@ -175,6 +175,17 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         ask.assert_not_awaited()
         self.assertEqual(create.await_args.args[3]["agent_id"], "a1")
 
+    async def test_qa_agent_answers_at_once_only_when_set(self) -> None:
+        ctx = self._ctx()
+        off = await staff_tools.run_tool("notion_ask", {"question": "World Raids?"}, ctx)
+        self.assertIn("notion_qa_agent_id", off["error"])
+        ctx.settings.notion_qa_agent_id = "qa1"
+        answer = {"status": "completed", "reply": "Planned for 3.1.", "session_id": "s"}
+        with patch.object(notion, "ask_agent", AsyncMock(return_value=answer)) as ask:
+            result = await staff_tools.run_tool("notion_ask", {"question": "World Raids?"}, ctx)
+        self.assertEqual(result, {"answer": "Planned for 3.1."})
+        ask.assert_awaited_once_with("secret", "qa1", "World Raids?")
+
     async def test_no_shared_agent_explains_the_setup(self) -> None:
         with patch.object(notion, "list_agents", AsyncMock(return_value=[])):
             result = await staff_tools.run_tool("notion_ask_agent", {"message": "hi"}, self._ctx())

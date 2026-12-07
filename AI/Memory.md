@@ -168,7 +168,8 @@ Console actions are private to Bruno:
 ## Notion (Bruno, 2026-11-18)
 
 - Only bug reports staff confirmed (Create issue) go to the Notion Tracker, never every triaged post.
-- Staff Bulma's Notion writes (create/update items, add text, comment) are proposals confirmed with a click, like every other action. Asking a Notion Custom Agent is one too, since the agent can change Notion (Bruno asked for agents 2026-12-06).
+- Staff Bulma's Notion writes (create/update items, add text, comment) are proposals confirmed with a click, like every other action. Asking a Notion Custom Agent is one too, since the agent can change Notion (Bruno asked for agents 2026-12-06). The one exception is the agent in `notion_qa_agent_id`, asked directly: only ever set it to an agent with view-only access.
+- DMZ HQ is on Notion Business (trial) until about 2027-02-19; the free-plan block limit doesn't apply until then. Plan and agent instructions: the "Notion Business playbook (3 months)" page in DMZ HQ.
 - Staff Bulma's Haiku may hand a hard request to Sonnet itself (`hand_off`), on top of the failure escalation (Bruno, 2026-12-06).
 - Notion is for the game, web/forum and community, not the bot: no push or changelog logging at all, and no bot work tracked there (Bruno, 2026-11-18). The bot's only automatic writes are the confirmed-bug Tracker item and the accepted Patreon perk claim's item (both after a staff click).
 - The workspace is on Notion's free block allowance: keep whatever the bot writes lean.

@@ -539,6 +539,20 @@ async def _notion_agents(args: dict, ctx: ToolContext) -> dict:
     return {"agents": await _notion_call(notion.list_agents(_notion_token(ctx)))}
 
 
+async def _notion_ask(args: dict, ctx: ToolContext) -> dict:
+    token = _notion_token(ctx)
+    agent_id = getattr(ctx.settings, "notion_qa_agent_id", "") or ""
+    if not agent_id:
+        raise ToolError("No Notion Q&A agent is set (panel setting notion_qa_agent_id).")
+    question = str(args.get("question") or "").strip()[:4000]
+    if not question:
+        raise ToolError("What should I ask?")
+    answer = await _notion_call(notion.ask_agent(token, agent_id, question))
+    if answer["status"] != "completed" or not answer["reply"]:
+        raise ToolError(f"The Q&A agent didn't answer ({answer['status']}).")
+    return {"answer": answer["reply"]}
+
+
 async def _propose_notion_agent(args: dict, ctx: ToolContext) -> dict:
     token = _notion_token(ctx)
     message = str(args.get("message") or "").strip()[:4000]
@@ -755,7 +769,8 @@ _TOOL_LIST = [
     Tool("notion_add_text", "Propose appending text to a Notion page (blank lines split paragraphs). Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The text to add.")}, ("page", "text"), "status.view", _notion_writer("notion_add_text", "Add text"), True),
     Tool("notion_comment", "Propose a comment on a Notion page. Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The comment.")}, ("page", "text"), "status.view", _notion_writer("notion_comment", "Comment"), True),
     Tool("notion_database", "List rows of any Notion database (releases, content calendar, partners...), newest edits first.", {"database": _str("The database's Notion link or id (find it with notion_search)."), "text": _str("Words in the row's title (optional).")}, ("database",), "status.view", _notion_database),
-    Tool("notion_agents", "List the Notion Custom Agents shared with Bulma (name, description).", {}, (), "status.view", _notion_agents),
+    Tool("notion_ask", "Ask the team's Notion Q&A agent, which searches the full text of DMZ HQ plus its connected GitHub and Drive. Use it for questions about decisions, plans, docs or past work that notion_search's title match can't find. Slow (up to a minute+): one focused question per call.", {"question": _str("The question, self-contained.")}, ("question",), "status.view", _notion_ask),
+    Tool("notion_agents","List the Notion Custom Agents shared with Bulma (name, description).", {}, (), "status.view", _notion_agents),
     Tool("notion_ask_agent", "Propose sending a message to a Notion Custom Agent; its answer shows on the confirm card. Waits for confirmation. Use only when the staff member asks for a Notion agent.", {"agent": _str("The agent's name or id (optional when only one is shared)."), "message": _str("What to ask or tell the agent, in the staff member's words.")}, ("message",), "status.view", _propose_notion_agent, True),
     Tool("github_lookup", "Read GitHub issues and pull requests: one by number (with its text), a search, or the latest open/closed ones.", {"repo": _str("Repository name (default: the mod)."), "number": _int("Issue or PR number."), "query": _str("Search words (issues and PRs)."), "kind": _str("issues or prs, for listing (default issues)."), "state": _str("open, closed or all (default open).")}, (), "status.view", _github_lookup),
     Tool("ticket_reply", "Propose a public reply in an open ticket, signed with the caller's name. Waits for confirmation.", {"ticket": _TICKET, "text": _str("The reply, in the ticket's language.")}, ("ticket", "text"), "tickets.view", _ticket_action("ticket_reply"), True),

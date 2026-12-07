@@ -549,6 +549,9 @@ class Settings:
     # read and write the workspace. On only with NOTION_TOKEN (an internal integration DMZ HQ is shared with).
     notion_token: str | None = None
     notion_tracker_data_source_id: str = "41cb2ae3-2ac2-811e-aab2-000bac58bf46"
+    # A view-only Custom Agent Staff Bulma may ask directly (notion_ask), no confirm click; empty = none. Setting it is
+    # the admin's word that the agent can't change anything (only "Can view" pages in its settings).
+    notion_qa_agent_id: str = ""
     # Tracker items mirrored one-way into this staff forum (cogs/notion_feed) from Notion's webhooks, signed with
     # NOTION_WEBHOOK_TOKEN (the subscription's verification token, logged at INFO on Notion's handshake). None = off.
     notion_forum_channel_id: int | None = 1573958346221027409

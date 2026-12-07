@@ -152,6 +152,7 @@ META: dict[str, tuple[str, str, str]] = {
     "bug_report_repo": ("devbuilds", "Bug-report repo", "GitHub repository searched for matching issues."),
     "bug_report_poll_minutes": ("devbuilds", "Issue poll interval", "Minutes between checks of tracked GitHub issues."),
     "notion_tracker_data_source_id": ("devbuilds", "Notion Tracker", "Data source id of the Notion Tracker: confirmed bugs go there and Staff Bulma reads and edits it (needs NOTION_TOKEN)."),
+    "notion_qa_agent_id": ("devbuilds", "Notion Q&A agent", "Id of a view-only Notion Custom Agent Staff Bulma asks directly (searches all of DMZ HQ and the AI connectors). Only set it for an agent with view access alone; empty = off."),
     "notion_forum_channel_id": ("devbuilds", "Notion feed forum", "Forum channel where every Notion Tracker item gets a post kept in sync (needs NOTION_TOKEN and NOTION_WEBHOOK_TOKEN); empty turns the feed off."),
     # Community
     "power_level_enabled": ("community", "Power Level", "Members gain Power Level from chatting."),

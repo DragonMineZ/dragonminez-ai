@@ -170,7 +170,7 @@ class BulmaAI(discord.Bot):
                 min_level_name=self.settings.discord_log_min_level,
             )
         try:
-            pool = await init_db_pool()
+            pool = await init_db_pool(wait=True)
             await db_schema.ensure_schema()
         except Exception:
             # Non-fatal: get_pool() retries lazily, same as before this hook actually ran.

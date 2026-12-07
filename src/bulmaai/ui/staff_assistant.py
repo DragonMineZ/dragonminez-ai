@@ -1,18 +1,20 @@
 """Staff Bulma's cards and forms (cogs/staff_assistant.py): consent card, onboarding modal, answer card, confirm cards
 for proposed actions and their collapsed outcomes. Routed by custom id: staffai:setup, staffai:confirm:{id},
-staffai:cancel:{id}, staffai_form:{new|edit}. Text follows the reader's language (en/es/pt)."""
+staffai:cancel:{id}, staffai:field:{id}:{field} (a Notion item's dropdowns), staffai_form:{new|edit}. Text follows the reader's language (en/es/pt)."""
 
 from typing import Any
 from zoneinfo import ZoneInfo
 
 import discord
 
+from bulmaai.services import staff_tools
 from bulmaai.services.ai_guard import defuse_mentions
 from bulmaai.ui.v2 import card, fit, trim
 from bulmaai.utils.i18n import t, table
 
 SETUP_ID = "staffai:setup"
 CONFIRM, CANCEL = "confirm", "cancel"
+FIELD_PREFIX = "staffai:field:"
 FORM_PREFIX = "staffai_form:"
 NEW, EDIT = "new", "edit"
 FIELD_NICK, FIELD_LANG, FIELD_TZ, FIELD_TICKET, FIELD_CONSENT = "nickname", "language", "timezone", "ticket_info", "consent"
@@ -64,6 +66,11 @@ TEXT = table({
             "Endpoint: {url}\n-# Running `/bulma connect` again replaces the token; `/bulma forget` revokes it."
         ),
         "not_yours": "This isn't yours.",
+        "field_item_type": "Type",
+        "field_project": "Project",
+        "field_areas": "Area",
+        "field_priority": "Priority",
+        "pick_missing": "Pick a Project and a Priority to confirm.",
         "expires": "Expires {when}",
         "confirm": "Confirm",
         "already_done": "Already done.",
@@ -116,6 +123,11 @@ TEXT = table({
             "Endpoint: {url}\n-# Si ejecutas `/bulma connect` otra vez, el token se reemplaza; `/bulma forget` lo revoca."
         ),
         "not_yours": "Esto no es tuyo.",
+        "field_item_type": "Tipo",
+        "field_project": "Proyecto",
+        "field_areas": "Área",
+        "field_priority": "Prioridad",
+        "pick_missing": "Elige un Proyecto y una Prioridad para confirmar.",
         "expires": "Expira {when}",
         "confirm": "Confirmar",
         "already_done": "Ya estaba hecho.",
@@ -168,6 +180,11 @@ TEXT = table({
             "Endpoint: {url}\n-# Rodar `/bulma connect` de novo substitui o token; `/bulma forget` o revoga."
         ),
         "not_yours": "Isso não é seu.",
+        "field_item_type": "Tipo",
+        "field_project": "Projeto",
+        "field_areas": "Área",
+        "field_priority": "Prioridade",
+        "pick_missing": "Escolha um Projeto e uma Prioridade para confirmar.",
         "expires": "Expira {when}",
         "confirm": "Confirmar",
         "already_done": "Já estava feito.",
@@ -329,14 +346,50 @@ def reply_view(reply: Any) -> discord.ui.DesignerView:
     return card(*fit([body], REPLY_LIMIT))
 
 
+def field_id(action_id: int, field: str) -> str:
+    return f"{FIELD_PREFIX}{action_id}:{field}"
+
+
+def parse_field_id(value: str) -> tuple[int, str] | None:
+    """(action id, field) for a dropdown on a Notion item's confirm card."""
+    parts = value.removeprefix(FIELD_PREFIX).split(":") if value.startswith(FIELD_PREFIX) else []
+    if len(parts) == 2 and parts[0].isdigit() and parts[1]:
+        return int(parts[0]), parts[1]
+    return None
+
+
+def _field_selects(row: dict, language: str) -> list[discord.ui.Select]:
+    """One dropdown per Tracker field, set to what Bulma picked; Area is a multi-pick and only shows with options."""
+    args = row.get("args") or {}
+    selects = []
+    for field, options in staff_tools.notion_create_choices(args).items():
+        if not options:
+            continue
+        chosen = set(args.get("areas") or ()) if field == "areas" else {args.get(field)}
+        selects.append(discord.ui.Select(
+            custom_id=field_id(row["id"], field),
+            placeholder=t(TEXT, f"field_{field}", language),
+            min_values=0 if field == "areas" else 1,
+            max_values=len(options) if field == "areas" else 1,
+            options=[discord.SelectOption(label=option, value=option, default=option in chosen) for option in options],
+        ))
+    return selects
+
+
 def confirm_view(row: dict, language: str) -> discord.ui.DesignerView:
     expires = row.get("expires_at")
     parts = [defuse_mentions(trim(row["summary"], 1500))]
+    editable = row.get("action") == staff_tools.NOTION_CREATE
+    ready = not editable or staff_tools.notion_create_ready(row.get("args") or {})
+    if not ready:
+        parts.append(f"-# {t(TEXT, 'pick_missing', language)}")
     if expires is not None:
         parts.append(f"-# {t(TEXT, 'expires', language, when=f'<t:{int(expires.timestamp())}:R>')}")
     buttons = [
+        *(_field_selects(row, language) if editable else []),
         discord.ui.Button(
-            label=t(TEXT, "confirm", language), style=discord.ButtonStyle.danger, custom_id=confirm_id(CONFIRM, row["id"])
+            label=t(TEXT, "confirm", language), style=discord.ButtonStyle.danger, custom_id=confirm_id(CONFIRM, row["id"]),
+            disabled=not ready,
         ),
         discord.ui.Button(
             label=t(TEXT, "cancel", language), style=discord.ButtonStyle.secondary, custom_id=confirm_id(CANCEL, row["id"])

@@ -486,6 +486,8 @@ class StaffAssistantCog(ReloadableCog):
             return await interaction.response.send_modal(
                 ui.setup_modal(ui.NEW, language, nickname=member.display_name)
             )
+        if (picked := ui.parse_field_id(custom_id)) is not None:
+            return await self._on_field_pick(interaction, *picked)
         if (parsed := ui.parse_custom_id(custom_id)) is not None:
             await self._on_action_button(interaction, *parsed)
 
@@ -527,6 +529,32 @@ class StaffAssistantCog(ReloadableCog):
         if row is not None:
             await interaction.edit_original_response(view=ui.outcome_card(row, language))
         await interaction.followup.send(ui.outcome_text(row, language), ephemeral=True)
+
+    async def _on_field_pick(self, interaction: discord.Interaction, action_id: int, field: str) -> None:
+        row = await staff_store.get_action(action_id)
+        if row is not None and row["user_id"] != interaction.user.id:
+            return await interaction.response.send_message(
+                t(ui.TEXT, "not_yours", reader_language(interaction)), ephemeral=True
+            )
+        member = await self._staff_member(interaction)
+        if member is None:
+            return await self._deny(interaction)
+        language = await self._language(member)
+        if row is None:
+            return await interaction.response.send_message(t(ui.TEXT, "already_expired", language), ephemeral=True)
+        updated = None
+        if row["outcome"] is None and row["action"] == staff_tools.NOTION_CREATE:
+            try:
+                args = staff_tools.edit_notion_create(row["args"], field, (interaction.data or {}).get("values") or [])
+            except ValueError:
+                return await interaction.response.edit_message(view=ui.confirm_view(row, language))
+            updated = await staff_store.update_action_args(
+                action_id, member.id, args, staff_tools.notion_create_summary(args)
+            )
+        if updated is None:
+            await interaction.response.defer(invisible=True)
+            return await self._show_outcome(interaction, await staff_store.get_action(action_id), language)
+        await interaction.response.edit_message(view=ui.confirm_view(updated, language))
 
     async def _on_action_button(self, interaction: discord.Interaction, action: str, action_id: int) -> None:
         row = await staff_store.get_action(action_id)

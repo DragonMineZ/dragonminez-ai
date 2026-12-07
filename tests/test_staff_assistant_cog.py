@@ -14,7 +14,7 @@ import discord
 from bulmaai.cogs import staff_assistant as cog_module
 from bulmaai.services.mod_actions import ModActionError
 from bulmaai.ui import staff_assistant as ui
-from v2_helpers import buttons, sent_message, text
+from v2_helpers import buttons, sent_message, text, walk
 
 NOW = datetime(2026, 11, 12, 9, 0, tzinfo=timezone.utc)
 GUILD_ID = 1
@@ -109,6 +109,73 @@ class CustomIdTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Warn", text(view))
         self.assertIn("Expires <t:", text(view))
         self.assertEqual([b.custom_id for b in buttons(view)], ["staffai:confirm:5", "staffai:cancel:5"])
+
+
+def notion_row(**overrides):
+    args = {"title": "Post video", "item_type": "Task", "project": None, "areas": [], "priority": None, "summary": "",
+            "area_options": ["Social media", "Events"]}
+    args.update(overrides)
+    return action_row(action="notion_create_item", args=args, summary="Add a Tracker item in Notion: **Post video** (Task).")
+
+
+def selects(view) -> list:
+    return [item for item in walk(view) if isinstance(item, discord.ui.Select)]
+
+
+class NotionCardTests(unittest.IsolatedAsyncioTestCase):
+    def test_field_ids(self) -> None:
+        self.assertEqual(ui.parse_field_id(ui.field_id(5, "areas")), (5, "areas"))
+        self.assertIsNone(ui.parse_field_id("staffai:field:x:areas"))
+        self.assertIsNone(ui.parse_field_id("staffai:confirm:5"))
+        self.assertIsNone(ui.parse_custom_id(ui.field_id(5, "project")))
+
+    async def test_card_has_dropdowns_and_waits_for_project_and_priority(self) -> None:
+        view = ui.confirm_view(notion_row(areas=["Events"]), "en")
+        sent_message(view)
+        fields = {s.custom_id.rsplit(":", 1)[1]: s for s in selects(view)}
+        self.assertEqual(list(fields), ["item_type", "project", "areas", "priority"])
+        self.assertEqual([o.label for o in fields["areas"].options if o.default], ["Events"])
+        self.assertEqual(fields["areas"].min_values, 0)
+        self.assertEqual([o.label for o in fields["item_type"].options if o.default], ["Task"])
+        self.assertTrue(buttons(view)[0].disabled)
+        self.assertIn("Pick a Project and a Priority", text(view))
+        ready = ui.confirm_view(notion_row(project="Mod", priority="P2 Normal", area_options=[]), "en")
+        self.assertFalse(buttons(ready)[0].disabled)
+        self.assertNotIn("areas", [s.custom_id.rsplit(":", 1)[1] for s in selects(ready)])
+        self.assertEqual(selects(ui.confirm_view(action_row(), "en")), [])
+
+    async def pick(self, row, field, values, *, user_id=42, updated="same"):
+        cog = make_cog()
+        interaction = make_interaction(make_member(user_id), custom_id=ui.field_id(5, field))
+        interaction.data["values"] = values
+        stored = AsyncMock(side_effect=lambda _id, _user, args, summary: {**row, "args": args, "summary": summary}) \
+            if updated == "same" else AsyncMock(return_value=updated)
+        with patch.object(cog_module, "tier_for", return_value=cog_module.Tier.HELPER), \
+                patch.object(cog_module.staff_store, "get_profile", AsyncMock(return_value=None)), \
+                patch.object(cog_module.staff_store, "get_action", AsyncMock(return_value=row)), \
+                patch.object(cog_module.staff_store, "update_action_args", stored):
+            await cog.on_interaction(interaction)
+        return interaction, stored
+
+    async def test_pick_saves_and_redraws_the_card(self) -> None:
+        interaction, stored = await self.pick(notion_row(), "project", ["Community"])
+        self.assertEqual(stored.await_args.args[2]["project"], "Community")
+        self.assertIn("Community", stored.await_args.args[3])
+        view = interaction.response.edit_message.await_args.kwargs["view"]
+        self.assertIn("(Task, Community)", text(view))
+
+    async def test_pick_refused_for_others_and_odd_values(self) -> None:
+        interaction, stored = await self.pick(notion_row(), "project", ["Community"], user_id=99)
+        self.assertEqual(interaction.response.send_message.await_args.args[0], "This isn't yours.")
+        stored.assert_not_awaited()
+        interaction, stored = await self.pick(notion_row(), "project", ["Moon"])
+        stored.assert_not_awaited()
+        interaction.response.edit_message.assert_awaited()
+
+    async def test_pick_after_it_ran_shows_the_outcome(self) -> None:
+        interaction, stored = await self.pick(notion_row(), "project", ["Mod"], updated=None)
+        interaction.response.defer.assert_awaited()
+        interaction.followup.send.assert_awaited()
 
 
 class GateTests(unittest.IsolatedAsyncioTestCase):

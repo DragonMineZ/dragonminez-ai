@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import logging
 import re
+import time
 from typing import Any
 
 import requests
@@ -19,7 +20,8 @@ import requests
 from bulmaai.services import http
 
 log = logging.getLogger(__name__)
-_USER_NAMES: dict[str, str] = {}  # user id -> name; names barely change and the feed asks for the same few people
+_USER_NAMES: dict[str, str] = {}
+_AREAS: dict[str, tuple[float, tuple[str, ...]]] = {}  # data source id -> (read at, Area options)  # user id -> name; names barely change and the feed asks for the same few people
 
 API = "https://api.notion.com/v1"
 VERSION = "2025-09-03"
@@ -37,6 +39,8 @@ TRACKER_STATUSES = ("Inbox", "Backlog", "In progress", "In review", "Done", "Won
 TRACKER_TYPES = ("Bug", "Feature", "Task", "Idea", "Content")
 TRACKER_PROJECTS = ("Mod", "Website", "Forum", "Community")
 TRACKER_PRIORITIES = ("P0 Critical", "P1 High", "P2 Normal", "P3 Low")
+AREA_CACHE_SECONDS = 600
+AREA_LIMIT = 25  # a Discord select holds 25 options
 DONE_STATUSES = ("Done", "Won't do")
 _PAGE_ID = re.compile(r"([0-9a-f]{8})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{4})-?([0-9a-f]{12})", re.I)
 _ITEM_ID = re.compile(r"^(?:dmz-?)?(\d+)$", re.I)
@@ -274,6 +278,20 @@ async def query_database(token: str, raw: Any, *, text: str = "", limit: int = 1
     return {"database": _title(source), "rows": [summarize(page) for page in data.get("results", [])]}
 
 
+async def tracker_areas(token: str, data_source_id: str) -> tuple[str, ...]:
+    """The Tracker's Area options, read from Notion so new Areas show up without a code change."""
+    cached = _AREAS.get(data_source_id)
+    if cached and time.monotonic() - cached[0] < AREA_CACHE_SECONDS:
+        return cached[1]
+    source = await _call(token, "GET", f"/data_sources/{data_source_id}")
+    area = (source.get("properties") or {}).get("Area") or {}
+    options = tuple(
+        option["name"] for option in (area.get("multi_select") or {}).get("options") or [] if option.get("name")
+    )[:AREA_LIMIT]
+    _AREAS[data_source_id] = (time.monotonic(), options)
+    return options
+
+
 # --- Custom Agents -----------------------------------------------------------------------------
 
 
@@ -341,7 +359,8 @@ async def ask_agent(token: str, agent_id: str, message: str, *, wait: float = AG
 
 
 def new_item(data_source_id: str, *, title: str, summary: str = "", item_type: str = "Task", project: str | None = None,
-             priority: str | None = None, reporter: str = "", github: str | None = None, link: str | None = None) -> dict:
+             priority: str | None = None, areas: list[str] | None = None, owner: str | None = None, reporter: str = "", github: str | None = None,
+             link: str | None = None) -> dict:
     """A create-page body for a Tracker item in Inbox."""
     properties: dict = {
         "Name": {"title": _text(title or "Untitled")},
@@ -352,6 +371,10 @@ def new_item(data_source_id: str, *, title: str, summary: str = "", item_type: s
         properties["Project"] = {"select": {"name": project}}
     if priority:
         properties["Priority"] = {"select": {"name": priority}}
+    if owner:
+        properties["Owner"] = {"people": [{"id": owner}]}
+    if areas:
+        properties["Area"] = {"multi_select": [{"name": area} for area in areas]}
     if reporter:
         properties["Reported by"] = {"rich_text": _text(reporter)}
     if github:

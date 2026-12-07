@@ -309,6 +309,22 @@ async def get_action(action_id: int) -> dict | None:
     return _action(row)
 
 
+async def update_action_args(action_id: int, user_id: int, args: dict, summary: str) -> dict | None:
+    """Changes a still-pending action's args (a dropdown pick on its card); None once it ran, expired or isn't theirs."""
+    row = await (await get_pool()).fetchrow(
+        f"""
+        UPDATE staff_actions SET args = $3::jsonb, summary = $4
+        WHERE id = $1 AND user_id = $2 AND outcome IS NULL AND expires_at > now()
+        RETURNING {_ACTION_COLUMNS}
+        """,
+        action_id,
+        user_id,
+        json.dumps(args, ensure_ascii=False),
+        _cap(summary, 1000),
+    )
+    return _action(row)
+
+
 async def claim_action(action_id: int, user_id: int) -> dict | None:
     row = await (await get_pool()).fetchrow(
         f"""

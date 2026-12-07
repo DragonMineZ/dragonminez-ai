@@ -139,16 +139,74 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(query.await_args.kwargs["status"], "In progress")
 
     async def test_writes_are_only_proposed(self) -> None:
-        with patch.object(staff_tools.staff_store, "create_action", AsyncMock(return_value=3)) as create, \
+        areas = AsyncMock(return_value=("Social media", "Events", "Configs"))
+        with patch.object(notion, "tracker_areas", areas), \
+                patch.object(staff_tools.staff_store, "create_action", AsyncMock(return_value=3)) as create, \
                 patch.object(notion, "create_page", AsyncMock()) as notion_create:
             result = await staff_tools.run_tool(
-                "notion_create_item", {"title": "Shockbyte code", "type": "task", "priority": "P1"}, self._ctx()
+                "notion_create_item",
+                {"title": "Shockbyte code", "type": "task", "priority": "P1", "area": "events, social MEDIA, events"},
+                self._ctx(),
             )
         self.assertEqual(result["pending_action"], 3)
         notion_create.assert_not_awaited()
         stored = create.await_args.args[3]
         self.assertEqual((stored["item_type"], stored["priority"]), ("Task", "P1 High"))
+        self.assertEqual(stored["areas"], ["Events", "Social media"])
+        self.assertEqual(stored["area_options"], ["Social media", "Events", "Configs"])
+        self.assertIn("Events, Social media, P1 High", create.await_args.args[4])
         self.assertIn("notion_create_item", staff_tools.ACTION_TOOLS)
+
+    async def test_unknown_area_is_refused_with_the_list(self) -> None:
+        with patch.object(notion, "tracker_areas", AsyncMock(return_value=("Events",))), \
+                patch.object(staff_tools.staff_store, "create_action", AsyncMock()) as create:
+            result = await staff_tools.run_tool("notion_create_item", {"title": "x", "area": "Moon"}, self._ctx())
+        self.assertIn("Events", result["error"])
+        create.assert_not_awaited()
+
+    def test_dropdown_edits_copy_and_only_take_offered_options(self) -> None:
+        stored = {"title": "x", "item_type": "Task", "project": None, "areas": [], "priority": None,
+                  "area_options": ["Social media", "Events"]}
+        picked = staff_tools.edit_notion_create(stored, "project", ["Community"])
+        self.assertEqual(picked["project"], "Community")
+        self.assertIsNone(stored["project"])
+        both = staff_tools.edit_notion_create(stored, "areas", ["Events", "Social media"])
+        self.assertEqual(both["areas"], ["Social media", "Events"])
+        self.assertEqual(staff_tools.edit_notion_create(both, "areas", [])["areas"], [])
+        for field, values in (("project", ["Moon"]), ("areas", ["Moon"]), ("priority", []), ("title", ["y"])):
+            with self.assertRaises(ValueError):
+                staff_tools.edit_notion_create(stored, field, values)
+        self.assertFalse(staff_tools.notion_create_ready(picked))
+        self.assertTrue(staff_tools.notion_create_ready({**picked, "priority": "P2 Normal"}))
+
+    async def test_confirmed_create_needs_project_and_priority_and_sends_areas(self) -> None:
+        member = SimpleNamespace(id=7, display_name="Bruno")
+        settings = SimpleNamespace(notion_token="secret", notion_tracker_data_source_id="ds-1",
+                                   notion_owner_ids=("9=other", " 7 = notion-bruno "))
+        args = {"title": "Post video", "item_type": "Content", "project": "Community", "areas": ["Social media"],
+                "priority": None, "summary": "", "area_options": ["Social media"]}
+        with patch.object(notion, "create_page", AsyncMock(return_value={"url": "https://notion.so/n"})) as create:
+            with self.assertRaises(ValueError):
+                await staff_tools._execute_notion("notion_create_item", args, settings, member)
+            create.assert_not_awaited()
+            await staff_tools._execute_notion("notion_create_item", {**args, "priority": "P2 Normal"}, settings, member)
+        props = create.await_args.args[1]["properties"]
+        self.assertEqual(props["Area"], {"multi_select": [{"name": "Social media"}]})
+        self.assertEqual(props["Priority"]["select"]["name"], "P2 Normal")
+        self.assertEqual(props["Owner"], {"people": [{"id": "notion-bruno"}]})
+        self.assertIsNone(staff_tools.notion_owner(settings, 8))
+
+    async def test_tracker_areas_are_read_once_and_cached(self) -> None:
+        notion._AREAS.clear()
+        source = {"properties": {"Area": {"type": "multi_select", "multi_select": {"options": [
+            {"name": "Social media"}, {"name": "Events"}, {"name": ""}]}}}}
+        with patch.object(notion, "_call", AsyncMock(return_value=source)) as call:
+            first = await notion.tracker_areas("secret", "ds-1")
+            second = await notion.tracker_areas("secret", "ds-1")
+        self.assertEqual(first, ("Social media", "Events"))
+        self.assertEqual(second, first)
+        call.assert_awaited_once_with("secret", "GET", "/data_sources/ds-1")
+        notion._AREAS.clear()
 
     async def test_bad_option_and_missing_token_are_errors(self) -> None:
         bad = await staff_tools.run_tool("notion_tracker", {"status": "Shipped"}, self._ctx())

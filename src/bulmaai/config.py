@@ -187,6 +187,11 @@ DEFAULT_AI_SUPPORT_DEBOUNCE_SECONDS = 1.5
 DEFAULT_AI_TICKET_RESOLVE_MIN_CONFIDENCE = 0.6
 DEFAULT_AI_TICKET_RESOLVE_PROMPT_EXPONENT = 3.0
 DEFAULT_AI_STAFF_TASK_USER_IDS: Sequence[int] = (348174141121101824,)  # Bruno; add Shokkoh and Yuseix in the panel
+# discord id=notion user id; the person who confirms a Staff Bulma Tracker item becomes its Owner. Add Shokkoh in the panel.
+DEFAULT_NOTION_OWNER_IDS: Sequence[str] = (
+    "348174141121101824=357d872b-594c-814c-8f03-0002b20b3126",  # Bruno
+    "403023260012249089=367d872b-594c-81cb-9786-000226d369f8",  # Yuseix
+)
 DEFAULT_AI_TICKET_ESCALATION_ROLE_IDS: Sequence[int] = (1341595261960589343,)  # DMZ Helper
 DEFAULT_MESSAGE_PRESETS_PATH = "data/message_presets.json"
 DEFAULT_ANNOUNCEMENT_SOURCE_CHANNEL_ID = 1260409720733175838
@@ -414,6 +419,7 @@ class Settings:
     curseforge_announcement_channel_id: int | None
     curseforge_poll_minutes: int
     social_feed_urls: Sequence[str]
+    notion_owner_ids: Sequence[str]
     social_feed_channel_id: int | None
     social_feed_role_id: int | None
     social_feed_poll_minutes: int
@@ -917,6 +923,7 @@ def _build_settings_from_env() -> Settings:
             or DEFAULT_CURSEFORGE_POLL_MINUTES
         ),
         social_feed_urls=_get_env_str_list("SOCIAL_FEED_URLS", ()),
+        notion_owner_ids=_get_env_str_list("NOTION_OWNER_IDS", DEFAULT_NOTION_OWNER_IDS),
         social_feed_channel_id=_get_env_int("SOCIAL_FEED_CHANNEL_ID"),
         social_feed_role_id=_get_env_int("SOCIAL_FEED_ROLE_ID"),
         social_feed_poll_minutes=(

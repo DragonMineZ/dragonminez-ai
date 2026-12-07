@@ -488,20 +488,82 @@ async def _notion_read(args: dict, ctx: ToolContext) -> dict:
     return await _notion_call(notion.read_page(_notion_token(ctx), page_id))
 
 
+NOTION_CREATE = "notion_create_item"
+NOTION_REQUIRED = ("project", "priority")
+
+
+def _areas(raw: Any, options: tuple[str, ...]) -> list[str]:
+    wanted = raw if isinstance(raw, list) else str(raw or "").split(",")
+    by_name = {option.lower(): option for option in options}
+    picked = []
+    for name in (_s(item, 40).lower() for item in wanted):
+        if not name:
+            continue
+        if name not in by_name:
+            raise ToolError(f"area must be from: {', '.join(options) or 'none set up in Notion'}.")
+        picked.append(by_name[name])
+    return list(dict.fromkeys(picked))
+
+
+def notion_owner(settings: Any, discord_id: int) -> str | None:
+    """The Notion user id paired with this Discord user in setting notion_owner_ids, if any."""
+    for pair in settings.notion_owner_ids:
+        user, _, notion_id = str(pair).partition("=")
+        if user.strip() == str(discord_id) and notion_id.strip():
+            return notion_id.strip()
+    return None
+
+
+def notion_create_summary(stored: dict) -> str:
+    extras = ", ".join(
+        value for value in (stored["item_type"], stored.get("project"), *stored.get("areas", []), stored.get("priority"))
+        if value
+    )
+    return f"Add a Tracker item in Notion: **{stored['title']}** ({extras})."
+
+
+def notion_create_ready(stored: dict) -> bool:
+    return all(stored.get(key) for key in NOTION_REQUIRED)
+
+
+def notion_create_choices(stored: dict) -> dict[str, tuple[str, ...]]:
+    """Field -> options for the confirm card's dropdowns; areas is a multi-pick."""
+    return {
+        "item_type": notion.TRACKER_TYPES,
+        "project": notion.TRACKER_PROJECTS,
+        "areas": tuple(stored.get("area_options") or ()),
+        "priority": notion.TRACKER_PRIORITIES,
+    }
+
+
+def edit_notion_create(stored: dict, field: str, values: list[str]) -> dict:
+    """A copy of a pending item's args with one dropdown's pick applied. ValueError for anything not offered."""
+    options = notion_create_choices(stored).get(field)
+    if options is None or any(value not in options for value in values):
+        raise ValueError("Not an option.")
+    if field == "areas":
+        return {**stored, "areas": [option for option in options if option in values]}
+    if len(values) != 1:
+        raise ValueError("Pick one.")
+    return {**stored, field: values[0]}
+
+
 async def _propose_notion_create(args: dict, ctx: ToolContext) -> dict:
-    _notion_token(ctx)
+    token = _notion_token(ctx)
     title = _s(args.get("title"), 200)
     if not title:
         raise ToolError("The item needs a title.")
+    area_options = await _notion_call(notion.tracker_areas(token, ctx.settings.notion_tracker_data_source_id))
     stored = {
         "title": title,
         "item_type": _choice(args, "type", notion.TRACKER_TYPES) or "Task",
         "project": _choice(args, "project", notion.TRACKER_PROJECTS),
+        "areas": _areas(args.get("area"), area_options),
         "priority": _choice(args, "priority", notion.TRACKER_PRIORITIES),
         "summary": _s(args.get("notes"), 1500),
+        "area_options": list(area_options),
     }
-    extras = ", ".join(value for value in (stored["item_type"], stored["project"], stored["priority"]) if value)
-    return await _propose(ctx, "notion_create_item", stored, f"Add a Tracker item in Notion: **{title}** ({extras}).")
+    return await _propose(ctx, NOTION_CREATE, stored, notion_create_summary(stored))
 
 
 async def _propose_notion_update(args: dict, ctx: ToolContext) -> dict:
@@ -764,7 +826,7 @@ _TOOL_LIST = [
     Tool("notion_search", "Search the team's Notion workspace (pages and databases) by title.", {"query": _str("Words in the title.")}, ("query",), "status.view", _notion_search),
     Tool("notion_tracker", "List Notion Tracker items (bugs, tasks, ideas), newest edits first; open ones unless include_done or a status is given.", {"status": _str("Inbox, Backlog, In progress, In review, Done or Won't do."), "project": _str("Mod, Website, Forum or Community."), "text": _str("Words in the item's name."), "include_done": {"type": "boolean", "description": "Also list Done and Won't do."}}, (), "status.view", _notion_tracker),
     Tool("notion_read", "Read a Notion page: its properties and text.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12.")}, ("page",), "status.view", _notion_read),
-    Tool("notion_create_item", "Propose adding an item to the Notion Tracker (status Inbox). Waits for confirmation.", {"title": _str("Short title."), "type": _str("Bug, Feature, Task, Idea or Content (default Task)."), "project": _str("Mod, Website, Forum or Community."), "priority": _str("P0 Critical, P1 High, P2 Normal or P3 Low."), "notes": _str("Details for the page body (optional).")}, ("title",), "status.view", _propose_notion_create, True),
+    Tool("notion_create_item", "Propose adding an item to the Notion Tracker (status Inbox). Fill every field you can infer; the card lets the staff member fix them with dropdowns. Waits for confirmation.", {"title": _str("Short title."), "type": _str("Bug, Feature, Task, Idea or Content (default Task)."), "project": _str("Mod, Website, Forum or Community."), "area": _str("Comma-separated Tracker Areas, e.g. Social media, Events (optional; unknown names are refused with the list)."), "priority": _str("P0 Critical, P1 High, P2 Normal or P3 Low."), "notes": _str("Details for the page body (optional).")}, ("title",), "status.view", _propose_notion_create, True),
     Tool("notion_update_item", "Propose changing a Notion Tracker item's status, priority or title. Waits for confirmation.", {"item": _str("Tracker id like DMZ-12, or a Notion link."), "status": _str("Inbox, Backlog, In progress, In review, Done or Won't do."), "priority": _str("P0 Critical, P1 High, P2 Normal or P3 Low."), "title": _str("New title.")}, ("item",), "status.view", _propose_notion_update, True),
     Tool("notion_add_text", "Propose appending text to a Notion page (blank lines split paragraphs). Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The text to add.")}, ("page", "text"), "status.view", _notion_writer("notion_add_text", "Add text"), True),
     Tool("notion_comment", "Propose a comment on a Notion page. Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The comment.")}, ("page", "text"), "status.view", _notion_writer("notion_comment", "Comment"), True),
@@ -925,8 +987,14 @@ async def _execute_notion(action: str, args: dict, settings, member: discord.Mem
     except ToolError as error:
         raise ValueError(str(error))
     try:
-        if action == "notion_create_item":
-            body = notion.new_item(settings.notion_tracker_data_source_id, reporter=f"{member} via {SOURCE}", **args)
+        if action == NOTION_CREATE:
+            if not notion_create_ready(args):
+                raise ValueError("Pick a Project and a Priority first.")
+            item = {key: value for key, value in args.items() if key != "area_options"}
+            body = notion.new_item(
+                settings.notion_tracker_data_source_id, reporter=f"{member} via {SOURCE}",
+                owner=notion_owner(settings, member.id), **item,
+            )
             page = await notion.create_page(token, body)
             return f"Added to the Notion Tracker: {page['url']}"
         if action == "notion_update_item":

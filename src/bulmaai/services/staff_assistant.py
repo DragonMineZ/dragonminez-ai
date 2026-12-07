@@ -3,7 +3,8 @@ tier allows (services/staff_tools). Lookups run at once; action tools only creat
 member confirms with a click, so `ask` returns their ids next to the text.
 
 Model rule: `staff_ai_model` (Haiku, medium effort) answers; when that pass ends in a refusal, max_tokens, no text or
-ran out of tool rounds, `staff_ai_escalation_model` (Sonnet, low effort) gets exactly one pass over the same request.
+ran out of tool rounds, or Haiku itself calls `hand_off` (hard, multi-step requests), `staff_ai_escalation_model`
+(Sonnet, low effort) gets exactly one pass over the same request.
 A spent small pool pauses the assistant; a spent big pool skips the escalation.
 The daily cap counts `staff_requests` rows (restart-safe) in the last 24h, per user."""
 
@@ -33,6 +34,16 @@ MAX_NOTES = 25
 LANGUAGE_NAMES = {"en": "English", "es": "Latin American Spanish", "pt": "Brazilian Portuguese"}
 HAIKU_EFFORT = "medium"
 SONNET_EFFORT = "low"
+HAND_OFF = "hand_off"
+HAND_OFF_TOOL = {
+    "name": HAND_OFF,
+    "description": (
+        "Pass this request to a stronger model instead of answering. Use it only when the request needs real "
+        "reasoning: a plan with several steps, comparing or summarizing many items, writing something long, or when "
+        "you are unsure your answer is right. Never for a simple lookup, action or chat."
+    ),
+    "input_schema": {"type": "object", "properties": {}, "additionalProperties": False},
+}
 TOOL_LIMIT_NOTE = (
     "Tool limit reached, no more tool calls. Answer now from what you already have. Never write tool calls as text."
 )
@@ -178,6 +189,8 @@ async def _pass(
             calls = ai_client._extract_tool_uses(response)
             if not calls:
                 break
+            if any(call.name == HAND_OFF for call in calls):
+                return HAND_OFF, pending, True
             blocks = []
             for call in calls:
                 args = call.input if isinstance(call.input, dict) else {}
@@ -276,14 +289,17 @@ async def ask(*, bot: Any, member: Any, text: str, history: list[dict], origin: 
     pending: list[int] = []
     final = ""
     try:
-        first, pending, failed = await _pass(model=model, effort=HAIKU_EFFORT, **common)
+        first, pending, failed = await _pass(
+            model=model, effort=HAIKU_EFFORT, **{**common, "tools": [*tools, HAND_OFF_TOOL]}
+        )
         final = _screened(first, settings) if not failed else ""
         if not final:
             # Only the pass that answers keeps its proposals, so an escalation never shows the same action twice.
             await _cancel(pending, member.id)
             pending = []
             escalation = ai_budget.pick_model(settings.staff_ai_escalation_model, settings)
-            if escalation and escalation != model:
+            # A hand-off still gets its second pass when the big pool is spent (pick_model gives Haiku back).
+            if escalation and (escalation != model or first == HAND_OFF):
                 second, pending, failed = await _pass(model=escalation, effort=SONNET_EFFORT, **common)
                 final = _screened(second, settings) if not failed else ""
     except Exception:

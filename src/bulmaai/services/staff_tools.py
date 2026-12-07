@@ -12,6 +12,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 import discord
+import requests
 
 from bulmaai.services import (
     ai_usage,
@@ -25,6 +26,8 @@ from bulmaai.services import (
     tags,
     tickets,
 )
+from bulmaai.github.github_app_auth import GitHubAppAuth
+from bulmaai.github.github_service import GitHubService
 from bulmaai.services.mod_actions import ModActionError
 from bulmaai.web.core import PERMISSIONS, Tier, resolve_member, tier_for
 
@@ -527,6 +530,81 @@ def _notion_writer(action: str, verb: str) -> Callable[[dict, ToolContext], Awai
     return propose
 
 
+async def _notion_database(args: dict, ctx: ToolContext) -> dict:
+    token = _notion_token(ctx)
+    return await _notion_call(notion.query_database(token, args.get("database"), text=_s(args.get("text"), 100), limit=LIST_CAP))
+
+
+async def _notion_agents(args: dict, ctx: ToolContext) -> dict:
+    return {"agents": await _notion_call(notion.list_agents(_notion_token(ctx)))}
+
+
+async def _propose_notion_agent(args: dict, ctx: ToolContext) -> dict:
+    token = _notion_token(ctx)
+    message = str(args.get("message") or "").strip()[:4000]
+    if not message:
+        raise ToolError("What should I ask the agent?")
+    agent = await _notion_call(notion.resolve_agent(token, args.get("agent")))
+    stored = {"agent_id": agent["id"], "agent_name": _s(agent["name"], 80), "message": message}
+    preview = discord.utils.escape_markdown(_s(message, 200))
+    return await _propose(ctx, "notion_ask_agent", stored, f"Ask the Notion agent **{stored['agent_name']}**: {preview}")
+
+
+# --- GitHub (read only) -------------------------------------------------------------------------
+
+
+def _github(ctx: ToolContext, repo: Any) -> GitHubService:
+    settings = ctx.settings
+    name = _s(repo, 80) or settings.GITHUB_DEFAULT_REPO
+    if name not in settings.GITHUB_REPOS:
+        raise ToolError(f"Repo must be one of: {', '.join(settings.GITHUB_REPOS)}.")
+    auth = GitHubAppAuth(
+        app_id=settings.GH_APP_ID, installation_id=settings.GH_INSTALLATION_ID, private_key_pem=settings.GH_APP_PRIVATE_KEY_PEM,
+    )
+    return GitHubService(auth=auth, owner=settings.GITHUB_OWNER, repo=name, base_branch=settings.GITHUB_BASE_BRANCH)
+
+
+def _gh_item(item: dict, *, body: bool = False) -> dict:
+    out = {
+        "number": item.get("number"),
+        "kind": "pr" if item.get("pull_request") or item.get("head") else "issue",
+        "title": item.get("title"),
+        "state": "merged" if item.get("merged_at") else item.get("state"),
+        "author": (item.get("user") or {}).get("login"),
+        "labels": [label.get("name") for label in item.get("labels") or []],
+        "updated": (item.get("updated_at") or "")[:10],
+        "url": item.get("html_url"),
+    }
+    if body:
+        out["body"] = (item.get("body") or "")[:3000]
+    return out
+
+
+async def _github_lookup(args: dict, ctx: ToolContext) -> dict:
+    service = _github(ctx, args.get("repo"))
+    try:
+        if args.get("number"):
+            number = int(args["number"])
+            item = await service.get_issue(number)
+            if item.get("pull_request"):
+                item = await service.get_pr(number)
+            return {"item": _gh_item(item, body=True)}
+        query = _s(args.get("query"), 200)
+        if query:
+            return {"results": [_gh_item(item) for item in await service.search_issues(query, per_page=LIST_CAP)]}
+        state = args.get("state") if args.get("state") in ("open", "closed", "all") else "open"
+        if args.get("kind") == "prs":
+            items = await service.list_prs(state=state, per_page=LIST_CAP)
+        else:
+            items = [item for item in await service.list_issues(state=state, per_page=LIST_CAP * 2) if not item.get("pull_request")]
+        return {"results": [_gh_item(item) for item in items[:LIST_CAP]]}
+    except (TypeError, ValueError):
+        raise ToolError("number must be an issue or PR number.")
+    except requests.HTTPError as error:
+        code = getattr(error.response, "status_code", "?")
+        raise ToolError("GitHub can't find that." if code == 404 else f"GitHub refused ({code}).")
+
+
 # --- action tools: proposal --------------------------------------------------------------------
 
 
@@ -676,6 +754,10 @@ _TOOL_LIST = [
     Tool("notion_update_item", "Propose changing a Notion Tracker item's status, priority or title. Waits for confirmation.", {"item": _str("Tracker id like DMZ-12, or a Notion link."), "status": _str("Inbox, Backlog, In progress, In review, Done or Won't do."), "priority": _str("P0 Critical, P1 High, P2 Normal or P3 Low."), "title": _str("New title.")}, ("item",), "status.view", _propose_notion_update, True),
     Tool("notion_add_text", "Propose appending text to a Notion page (blank lines split paragraphs). Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The text to add.")}, ("page", "text"), "status.view", _notion_writer("notion_add_text", "Add text"), True),
     Tool("notion_comment", "Propose a comment on a Notion page. Waits for confirmation.", {"page": _str("A Notion link, page id or Tracker id like DMZ-12."), "text": _str("The comment.")}, ("page", "text"), "status.view", _notion_writer("notion_comment", "Comment"), True),
+    Tool("notion_database", "List rows of any Notion database (releases, content calendar, partners...), newest edits first.", {"database": _str("The database's Notion link or id (find it with notion_search)."), "text": _str("Words in the row's title (optional).")}, ("database",), "status.view", _notion_database),
+    Tool("notion_agents", "List the Notion Custom Agents shared with Bulma (name, description).", {}, (), "status.view", _notion_agents),
+    Tool("notion_ask_agent", "Propose sending a message to a Notion Custom Agent; its answer shows on the confirm card. Waits for confirmation. Use only when the staff member asks for a Notion agent.", {"agent": _str("The agent's name or id (optional when only one is shared)."), "message": _str("What to ask or tell the agent, in the staff member's words.")}, ("message",), "status.view", _propose_notion_agent, True),
+    Tool("github_lookup", "Read GitHub issues and pull requests: one by number (with its text), a search, or the latest open/closed ones.", {"repo": _str("Repository name (default: the mod)."), "number": _int("Issue or PR number."), "query": _str("Search words (issues and PRs)."), "kind": _str("issues or prs, for listing (default issues)."), "state": _str("open, closed or all (default open).")}, (), "status.view", _github_lookup),
     Tool("ticket_reply", "Propose a public reply in an open ticket, signed with the caller's name. Waits for confirmation.", {"ticket": _TICKET, "text": _str("The reply, in the ticket's language.")}, ("ticket", "text"), "tickets.view", _ticket_action("ticket_reply"), True),
 ]
 TOOLS: dict[str, Tool] = {tool.name: tool for tool in _TOOL_LIST}
@@ -842,6 +924,13 @@ async def _execute_notion(action: str, args: dict, settings, member: discord.Mem
         if action == "notion_comment":
             await notion.comment(token, args["page_id"], f"{args['text']}\n— {member.display_name} via {SOURCE}")
             return f"Commented on Notion page {args.get('label') or ''}."
+        if action == "notion_ask_agent":
+            answer = await notion.ask_agent(token, args["agent_id"], args["message"])
+            if answer["status"] == "still_running":
+                return f"{args['agent_name']} is still working; check the session in Notion."
+            if answer["status"] != "completed" or not answer["reply"]:
+                return f"{args['agent_name']} ended without an answer ({answer['status']})."
+            return f"{args['agent_name']}:\n{answer['reply']}"
     except notion.NotionError as error:
         raise ValueError(str(error))
     raise ValueError("That action isn't available any more.")

@@ -1901,5 +1901,32 @@ class PickedTicketAnswerTests(unittest.IsolatedAsyncioTestCase):
         first.assert_not_awaited()
 
 
+class FirstAnswerLanguageTests(unittest.IsolatedAsyncioTestCase):
+    """A language switch while the first answer is being written gets the answer redone in the new language."""
+
+    async def test_switch_mid_answer_answers_again_in_the_new_language(self):
+        settings = types.SimpleNamespace(ai_support_enabled=True, ai_daily_small_token_limit=None)
+        cog = AITicketsCog(types.SimpleNamespace(settings=settings, user=types.SimpleNamespace(id=999), guilds=[]))
+        owner = types.SimpleNamespace(id=100, display_name="Owner")
+        channel = types.SimpleNamespace(id=900)
+        result = {"reply": "Hola", "tool_results": [], "kind": "answer"}
+
+        async def first_answer(*args):
+            if args[-1] == "en":
+                cog.forget_ticket_language(900)  # the owner picked Español meanwhile
+            return result
+
+        with (
+            patch.object(cog, "_first_answer", AsyncMock(side_effect=first_answer)) as run,
+            patch.object(ai_tickets, "get_ticket_by_channel", AsyncMock(return_value=types.SimpleNamespace(language="es", category="other"))),
+            patch.object(ai_tickets, "_is_ticket_channel", return_value=True),
+            patch.object(cog, "_send_messages_with_typing", AsyncMock(return_value=True)) as send,
+            patch.object(cog, "_awaiting_owner", AsyncMock()),
+        ):
+            await cog.answer_new_ticket(channel, owner, category_label="Other", form_text="bug raid", language="en")
+        self.assertEqual([call.args[-1] for call in run.await_args_list], ["en", "es"])
+        self.assertEqual(send.await_args.kwargs["language"], "es")
+
+
 if __name__ == "__main__":
     unittest.main()

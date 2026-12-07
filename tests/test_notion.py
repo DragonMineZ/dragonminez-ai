@@ -165,6 +165,61 @@ class StaffToolTests(unittest.IsolatedAsyncioTestCase):
         update.assert_awaited_once_with("secret", "p1", status="Done", priority=None, title=None)
         self.assertIn("https://notion.so/p1", text)
 
+    async def test_agent_question_is_only_proposed(self) -> None:
+        agents = [{"id": "a1", "name": "Planner", "description": "", "status": "active"}]
+        with patch.object(notion, "list_agents", AsyncMock(return_value=agents)), \
+                patch.object(staff_tools.staff_store, "create_action", AsyncMock(return_value=4)) as create, \
+                patch.object(notion, "ask_agent", AsyncMock()) as ask:
+            result = await staff_tools.run_tool("notion_ask_agent", {"message": "What's due this week?"}, self._ctx())
+        self.assertEqual(result["pending_action"], 4)
+        ask.assert_not_awaited()
+        self.assertEqual(create.await_args.args[3]["agent_id"], "a1")
+
+    async def test_no_shared_agent_explains_the_setup(self) -> None:
+        with patch.object(notion, "list_agents", AsyncMock(return_value=[])):
+            result = await staff_tools.run_tool("notion_ask_agent", {"message": "hi"}, self._ctx())
+        self.assertIn("Agent access", result["error"])
+
+    async def test_confirmed_agent_question_returns_its_answer(self) -> None:
+        args = {"agent_id": "a1", "agent_name": "Planner", "message": "hi"}
+        settings = SimpleNamespace(notion_token="secret", notion_tracker_data_source_id="ds-1")
+        answer = {"status": "completed", "reply": "Two releases.", "session_id": "s1"}
+        with patch.object(notion, "ask_agent", AsyncMock(return_value=answer)):
+            text = await staff_tools._execute_notion("notion_ask_agent", args, settings, SimpleNamespace(display_name="B"))
+        self.assertEqual(text, "Planner:\nTwo releases.")
+
+
+class AgentApiTests(unittest.IsolatedAsyncioTestCase):
+    async def test_session_is_polled_then_agent_messages_are_joined(self) -> None:
+        replies = [
+            {"object": "session", "id": "s1", "status": "queued"},
+            {"status": "in_progress"},
+            {"status": "completed"},
+            {"results": [
+                {"type": "agent.message", "content": [{"type": "text", "text": "Hello"}]},
+                {"type": "agent.message", "content": [{"type": "text", "text": " there"}, {"type": "file"}]},
+            ]},
+        ]
+        with patch.object(notion, "_call", AsyncMock(side_effect=replies)) as call, \
+                patch.object(notion, "AGENT_POLL_SECONDS", 0):
+            answer = await notion.ask_agent("t", "a1", "hi")
+        self.assertEqual(answer, {"status": "completed", "reply": "Hello\n\nthere", "session_id": "s1"})
+        self.assertTrue(all(each.kwargs.get("version") == notion.AGENT_VERSION for each in call.await_args_list))
+
+    async def test_database_link_falls_back_to_its_data_source(self) -> None:
+        replies = [
+            notion.NotionError("not a data source"),
+            {"data_sources": [{"id": "ds-9"}]},
+            {"title": [{"plain_text": "Releases"}], "properties": {"Name": {"type": "title"}}},
+            {"results": [{"id": "p1", "url": "u", "properties": {}}]},
+        ]
+        with patch.object(notion, "_call", AsyncMock(side_effect=replies)) as call:
+            result = await notion.query_database("t", f"https://notion.so/x-{PAGE}", text="3.0")
+        self.assertEqual(result["database"], "Releases")
+        body = call.await_args_list[-1].args[3]
+        self.assertEqual(body["filter"], {"property": "Name", "title": {"contains": "3.0"}})
+        self.assertEqual(call.await_args_list[-1].args[2], "/data_sources/ds-9/query")
+
 
 if __name__ == "__main__":
     unittest.main()

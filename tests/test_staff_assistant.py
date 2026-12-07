@@ -122,6 +122,22 @@ class AskTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply.text, "Done.")
         self.assertEqual(self.run_tool.await_count, 6)
 
+    async def test_haiku_hand_off_goes_to_sonnet_without_the_tool(self):
+        reply = await self.ask([tool_response(staff_assistant.HAND_OFF, {}), text_response("Planned.", SONNET)])
+        self.assertEqual(reply.text, "Planned.")
+        self.assertEqual(self.models(), [HAIKU, SONNET])
+        first, second = (call.kwargs["tools"] for call in self.create.await_args_list)
+        self.assertIn(staff_assistant.HAND_OFF, [tool["name"] for tool in first])
+        self.assertNotIn(staff_assistant.HAND_OFF, [tool["name"] for tool in second])
+        self.run_tool.assert_not_awaited()
+
+    async def test_hand_off_with_big_pool_spent_retries_on_haiku(self):
+        self.settings.ai_daily_big_token_limit = 0
+        self.settings.ai_model = HAIKU
+        reply = await self.ask([tool_response(staff_assistant.HAND_OFF, {}), text_response("Haiku again.")])
+        self.assertEqual(reply.text, "Haiku again.")
+        self.assertEqual(self.models(), [HAIKU, HAIKU])
+
     async def test_two_failures_give_fallback_and_one_sonnet_pass(self):
         reply = await self.ask([text_response("", stop_reason="max_tokens"), text_response("")])
         self.assertEqual(self.models(), [HAIKU, SONNET])

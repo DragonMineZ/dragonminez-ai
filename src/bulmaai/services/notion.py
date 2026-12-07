@@ -2,9 +2,12 @@
 the pages shared with that integration (share DMZ HQ and everything under it inherits).
 
 Two users: bug reports staff confirmed (Create issue) become Tracker items (cogs/bug_reports), and Staff Bulma's notion_*
-tools (services/staff_tools) read and, after the staff member's confirm click, write. Pushes are never logged here.
+tools (services/staff_tools) read and, after the staff member's confirm click, write or ask a Custom Agent (Notion's
+Agent API, AGENT_VERSION; the connection only reaches agents shared with it in its Agent access tab). Pushes are never
+logged here.
 The forum feed (cogs/notion_feed) only reads: Notion's webhooks say what changed, these calls fetch the item."""
 
+import asyncio
 import hashlib
 import hmac
 import logging
@@ -20,6 +23,11 @@ _USER_NAMES: dict[str, str] = {}  # user id -> name; names barely change and the
 
 API = "https://api.notion.com/v1"
 VERSION = "2025-09-03"
+AGENT_VERSION = "2026-12-01"  # the Agent API (agents, sessions) only exists from this version on
+AGENT_WAIT_SECONDS = 90
+AGENT_POLL_SECONDS = 3
+AGENT_REPLY_LIMIT = 3000
+AGENT_RUNNING = ("queued", "in_progress")
 TEXT_LIMIT = 2000  # Notion's cap per rich text item
 PRIORITY = {"critical": "P0 Critical", "high": "P1 High", "medium": "P2 Normal", "low": "P3 Low"}
 # bug_reports.status -> Tracker status; other statuses leave the item alone (people move it in Notion).
@@ -38,16 +46,16 @@ class NotionError(Exception):
     """Notion refused or failed; the message is safe to show staff."""
 
 
-def _headers(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}", "Notion-Version": VERSION, "Content-Type": "application/json"}
+def _headers(token: str, version: str = VERSION) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}", "Notion-Version": version, "Content-Type": "application/json"}
 
 
 def _text(value: str) -> list[dict]:
     return [{"type": "text", "text": {"content": value[:TEXT_LIMIT]}}]
 
 
-async def _call(token: str, method: str, path: str, body: dict | None = None) -> dict:
-    response = await http.request(method, f"{API}{path}", headers=_headers(token), json=body, timeout=20)
+async def _call(token: str, method: str, path: str, body: dict | None = None, *, version: str = VERSION) -> dict:
+    response = await http.request(method, f"{API}{path}", headers=_headers(token, version), json=body, timeout=20)
     if response.status_code >= 400:
         try:
             message = response.json().get("message") or response.text
@@ -202,22 +210,131 @@ def verify_webhook(token: str | None, body: bytes | None, signature: str | None)
     return hmac.compare_digest(expected, signature.strip())
 
 
-async def read_page(token: str, page_id: str, *, block_limit: int = 50) -> dict:
+def _block_line(block: dict) -> str:
+    kind = block.get("type")
+    data = block.get(kind) or {}
+    text = _plain(data.get("rich_text"))
+    if kind == "to_do":
+        return ("[x] " if data.get("checked") else "[ ] ") + text
+    if kind in ("child_page", "child_database"):
+        return f"({kind.replace('child_', '')}) {data.get('title', '')}"
+    if kind and kind.startswith("heading_") and text:
+        return "#" * int(kind[-1]) + " " + text
+    if kind in ("bulleted_list_item", "numbered_list_item") and text:
+        return "- " + text
+    return text
+
+
+async def read_page(token: str, page_id: str, *, block_limit: int = 150, comment_limit: int = 10) -> dict:
+    """Properties, text (top-level blocks, up to block_limit) and the latest comments."""
     page = summarize(await _call(token, "GET", f"/pages/{page_id}"))
-    blocks = await _call(token, "GET", f"/blocks/{page_id}/children?page_size={block_limit}")
-    lines = []
-    for block in blocks.get("results", []):
-        kind = block.get("type")
-        data = block.get(kind) or {}
-        text = _plain(data.get("rich_text"))
-        if kind == "to_do":
-            text = ("[x] " if data.get("checked") else "[ ] ") + text
-        elif kind in ("child_page", "child_database"):
-            text = f"({kind.replace('child_', '')}) {data.get('title', '')}"
-        if text:
-            lines.append(text)
-    page["content"] = "\n".join(lines)[:6000]
+    lines: list[str] = []
+    cursor = None
+    while len(lines) < block_limit:
+        path = f"/blocks/{page_id}/children?page_size=100" + (f"&start_cursor={cursor}" if cursor else "")
+        blocks = await _call(token, "GET", path)
+        lines.extend(line for block in blocks.get("results", []) if (line := _block_line(block)))
+        cursor = blocks.get("next_cursor")
+        if not blocks.get("has_more") or not cursor:
+            break
+    page["content"] = "\n".join(lines[:block_limit])[:8000]
+    try:
+        comments = await _call(token, "GET", f"/comments?block_id={page_id}&page_size=100")
+    except NotionError:
+        comments = {}  # the connection may lack "Read comments"; the page is still worth returning
+    page["comments"] = [_plain(item.get("rich_text"))[:500] for item in comments.get("results", [])][-comment_limit:]
     return page
+
+
+async def _data_source_id(token: str, raw_id: str) -> str:
+    """A database link points at the database; its rows live in its (first) data source."""
+    try:
+        await _call(token, "GET", f"/data_sources/{raw_id}")
+        return raw_id
+    except NotionError:
+        database = await _call(token, "GET", f"/databases/{raw_id}")
+    sources = database.get("data_sources") or []
+    if not sources:
+        raise NotionError("That database has no data source I can read.")
+    return sources[0]["id"]
+
+
+async def query_database(token: str, raw: Any, *, text: str = "", limit: int = 15) -> dict:
+    """Rows of any database shared with the integration, newest edits first; text matches the title column."""
+    match = _PAGE_ID.search(str(raw or ""))
+    if not match:
+        raise NotionError("Give the database's Notion link or id.")
+    source_id = await _data_source_id(token, "-".join(match.groups()).lower())
+    source = await _call(token, "GET", f"/data_sources/{source_id}")
+    body: dict = {"page_size": limit, "sorts": [{"timestamp": "last_edited_time", "direction": "descending"}]}
+    title_column = next((name for name, prop in (source.get("properties") or {}).items() if prop.get("type") == "title"), None)
+    if text and title_column:
+        body["filter"] = {"property": title_column, "title": {"contains": text[:100]}}
+    data = await _call(token, "POST", f"/data_sources/{source_id}/query", body)
+    return {"database": _title(source), "rows": [summarize(page) for page in data.get("results", [])]}
+
+
+# --- Custom Agents -----------------------------------------------------------------------------
+
+
+async def list_agents(token: str) -> list[dict]:
+    data = await _call(token, "POST", "/agents/query", {"page_size": 25}, version=AGENT_VERSION)
+    return [
+        {"id": agent.get("id"), "name": agent.get("name"), "description": (agent.get("description") or "")[:300],
+         "status": agent.get("status")}
+        for agent in data.get("results", [])
+    ]
+
+
+async def resolve_agent(token: str, raw: Any) -> dict:
+    """An agent shared with the connection, by id or (part of its) name."""
+    wanted = str(raw or "").strip().lower()
+    agents = await list_agents(token)
+    if not agents:
+        raise NotionError(
+            "No Notion Custom Agent is shared with the BulmaAI connection. Share one in the connection's Agent access "
+            "tab and turn on \"View sessions and interact with agents\"."
+        )
+    if not wanted:
+        if len(agents) == 1:
+            return agents[0]
+        raise NotionError("Which agent? " + ", ".join(str(agent["name"]) for agent in agents))
+    for agent in agents:
+        if wanted in (str(agent["id"]).lower(), str(agent["name"] or "").lower()):
+            return agent
+    close = [agent for agent in agents if wanted in str(agent["name"] or "").lower()]
+    if len(close) == 1:
+        return close[0]
+    raise NotionError("No shared agent matches that. Shared agents: " + ", ".join(str(a["name"]) for a in agents))
+
+
+def _event_text(event: dict) -> str:
+    return "".join(part.get("text", "") for part in event.get("content") or [] if part.get("type") == "text")
+
+
+async def ask_agent(token: str, agent_id: str, message: str, *, wait: float = AGENT_WAIT_SECONDS) -> dict:
+    """Starts a session with the agent, waits for its turn to end and returns {"status", "reply", "session_id"}.
+    ponytail: polls instead of streaming SSE; switch to Accept: text/event-stream if waits get long."""
+    started = await _call(token, "POST", "/sessions", {"agent_id": agent_id, "message": message[:10000]},
+                          version=AGENT_VERSION)
+    session = started.get("session") or started
+    session_id = session.get("id")
+    if not session_id:
+        raise NotionError("Notion didn't start the agent session.")
+    status = session.get("status")
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + wait
+    while status in AGENT_RUNNING and loop.time() < deadline:
+        await asyncio.sleep(AGENT_POLL_SECONDS)
+        status = (await _call(token, "GET", f"/sessions/{session_id}", version=AGENT_VERSION)).get("status")
+    if status in AGENT_RUNNING:
+        return {"status": "still_running", "reply": "", "session_id": session_id}
+    events = await _call(token, "POST", f"/sessions/{session_id}/events/query", {
+        "filter": {"property": "type", "event_type": {"equals": "agent.message"}},
+        "sorts": [{"property": "sequence", "direction": "ascending"}],
+    }, version=AGENT_VERSION)
+    reply = "\n\n".join(text for event in events.get("results", []) if (text := _event_text(event).strip()))
+    return {"status": status, "reply": reply[:AGENT_REPLY_LIMIT], "session_id": session_id}
 
 
 # --- writing -----------------------------------------------------------------------------------

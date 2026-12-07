@@ -1893,9 +1893,43 @@ class AITicketsCog(ReloadableCog):
         self._ticket_owners[channel.id] = member.id
         self._ticket_languages[channel.id] = language
         name = safe_name(member.display_name)
+        for _attempt in range(2):
+            result = await self._first_answer(channel, member, name, category_label, form_text, language)
+            if result is None:
+                return
+            current = await self._ticket_language(channel.id)
+            if not current or current == language:
+                break
+            language = current  # switched while the answer was being written: answer again in the new one
+        else:
+            return
+
+        reply = result["reply"].strip()
+        if result.get("paused") or _has_user_visible_tool_result(result["tool_results"]) or reply in ("", "(no reply)"):
+            return
+        if not _is_ticket_channel(channel, settings=settings):
+            return  # closed before the first answer was ready
+        ask = result.get("ask") if result.get("kind") != "handoff" else None
+        if ask and not ai_asks.allowed_in(ask, "ticket"):
+            ask = None
+        if not await self._send_messages_with_typing(
+            channel, [reply], ai_answer=True, ask=ask, requester_id=member.id, language=language, ping=False
+        ):
+            return  # no ping: the ticket's opening DM (or the welcome card's fallback ping) already sent them here
+        if result.get("kind") == "handoff":
+            await self._mark_ticket_escalated(channel.id)
+            await self._ping_escalation_roles(channel, member.id, staff_task=bool(result.get("staff_task")))
+        else:
+            await self._awaiting_owner(channel.id)
+
+    async def _first_answer(
+        self, channel: discord.TextChannel, member: discord.Member, name: str, category_label: str, form_text: str,
+        language: str,
+    ) -> Any:
+        settings = self.bot.settings
         try:
             async with channel.typing():
-                result = await run_support_agent(
+                return await run_support_agent(
                     messages=[
                         ConversationMessage(
                             role="user",
@@ -1924,25 +1958,7 @@ class AITicketsCog(ReloadableCog):
                 )
         except Exception:
             log.exception("AI first reply failed for new ticket", extra={"channel_id": channel.id})
-            return
-
-        reply = result["reply"].strip()
-        if result.get("paused") or _has_user_visible_tool_result(result["tool_results"]) or reply in ("", "(no reply)"):
-            return
-        if not _is_ticket_channel(channel, settings=settings):
-            return  # closed before the first answer was ready
-        ask = result.get("ask") if result.get("kind") != "handoff" else None
-        if ask and not ai_asks.allowed_in(ask, "ticket"):
-            ask = None
-        if not await self._send_messages_with_typing(
-            channel, [reply], ai_answer=True, ask=ask, requester_id=member.id, language=language, ping=False
-        ):
-            return  # no ping: the ticket's opening DM (or the welcome card's fallback ping) already sent them here
-        if result.get("kind") == "handoff":
-            await self._mark_ticket_escalated(channel.id)
-            await self._ping_escalation_roles(channel, member.id, staff_task=bool(result.get("staff_task")))
-        else:
-            await self._awaiting_owner(channel.id)
+            return None
 
     async def answer_picked_ticket(
         self,

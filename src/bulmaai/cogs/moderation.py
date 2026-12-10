@@ -41,7 +41,7 @@ from bulmaai.ui.mod_cards import ALERT_HANDLED_ID, ALERT_SUMMARY_ID, alert_card,
 from bulmaai.ui.mod_views import quick_action_buttons
 from bulmaai.utils.forwards import full_attachments, full_content
 from bulmaai.utils.lifecycle import ReloadableCog
-from bulmaai.utils.permissions import is_admin, is_staff, pings_dnd_staff
+from bulmaai.utils.permissions import is_admin, is_staff
 
 
 log = logging.getLogger(__name__)
@@ -55,15 +55,6 @@ REPEAT_OFFENSE_TIMEOUT_HITS = 3
 EVERYONE_PING_WARN_TRIES = 3
 EVERYONE_PING_WARN_WINDOW_SECONDS = 600
 LOG_UPDATE_DEBOUNCE_SECONDS = 5
-DND_STAFF_NOTICE_SECONDS = 7
-DND_STAFF_NOTICE = (
-    "-# \U0001F515 You've pinged a staff member who is on **Do Not Disturb**, so they may not be available right now. "
-    "Please don't ping them again, they'll get to you as soon as they can. Thank you!\n"
-    "-# *Has mencionado a alguien del staff que est\u00e1 en No molestar; puede que no est\u00e9 disponible. "
-    "Por favor, no vuelvas a mencionarle.*\n"
-    "-# *Voc\u00ea marcou algu\u00e9m da staff que est\u00e1 em N\u00e3o perturbe; pode n\u00e3o estar dispon\u00edvel. "
-    "Por favor, n\u00e3o marque de novo.*"
-)
 # ponytail: fixed settle delay; move to Settings if mods want to tune it.
 IMAGE_BURST_CONFIRM_SECONDS = 8
 IMAGE_BURST_REASON = "image burst"
@@ -1179,24 +1170,6 @@ class ModerationCog(ReloadableCog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         await self._inspect_message(message)
-        await self._dnd_staff_notice(message)
-
-    async def _dnd_staff_notice(self, message: discord.Message) -> None:
-        """Bots can't whisper to a plain message, so this is a reply nobody is pinged by, gone after a bit."""
-        if message.author.bot or not message.guild or not isinstance(message.author, discord.Member):
-            return
-        settings = self._settings()
-        if not settings.moderation_block_staff_ping or not pings_dnd_staff(message, settings):
-            return
-        try:
-            await message.reply(
-                DND_STAFF_NOTICE,
-                delete_after=DND_STAFF_NOTICE_SECONDS,
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none(),
-            )
-        except discord.HTTPException:
-            pass
 
     async def on_startup(self) -> None:
         self._scam_load_task = asyncio.create_task(self._load_scam_images())

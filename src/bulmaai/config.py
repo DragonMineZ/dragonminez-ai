@@ -99,6 +99,7 @@ DEFAULT_INITIAL_EXTENSIONS: Sequence[str] = (
     "bulmaai.cogs.ai_daily",
     "bulmaai.cogs.knowledge_sync",
     "bulmaai.cogs.devlog",
+    "bulmaai.cogs.staff_dnd",
     "bulmaai.cogs.tags",
     "bulmaai.cogs.mail_inbox",
     "bulmaai.cogs.staff_assistant",

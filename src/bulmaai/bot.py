@@ -130,7 +130,6 @@ class BulmaAI(discord.Bot):
         intents = discord.Intents.default()
         intents.message_content = True
         intents.members = True
-        intents.presences = True
 
         debug_guilds = [settings.dev_guild_id] if settings.dev_guild_id else None
 

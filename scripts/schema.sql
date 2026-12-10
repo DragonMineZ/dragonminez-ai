@@ -955,3 +955,8 @@ CREATE TABLE IF NOT EXISTS social_feed_seen (
     seen_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (feed_url, entry_id)
 );
+
+CREATE TABLE IF NOT EXISTS staff_dnd (
+    user_id BIGINT PRIMARY KEY,
+    since   TIMESTAMPTZ NOT NULL DEFAULT now()
+);

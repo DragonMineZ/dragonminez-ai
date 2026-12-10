@@ -60,7 +60,7 @@ Lasting decisions and prohibitions. This is not a changelog or task log: record 
   - Capped by the warner: helpers escalate to timeout at most; moderators and up can kick or ban; automod has the full ladder.
   - Skipped steps are noted on the case.
 - everyone_ping: delete-only on the first tries; the 3rd try within 10 min is a warn strike.
-- No verbal warnings and no staff-ping filter (Bruno, 2026-12-10): pinging staff is never punished. Only when a non-staff member types a mention of a HELPER+ member on Do Not Disturb does Bulma reply with a no-ping notice deleted after 7s (bots can't send ephemerals to plain messages). Toggle: `moderation_block_staff_ping`; needs the presences intent. Old `mod_cases` rows with action `verbal` still render.
+- No verbal warnings and no staff-ping filter (Bruno, 2026-12-10): pinging staff is never punished. Only when a non-staff member types a mention of a HELPER+ member who turned on `/dnd` does Bulma reply with a no-ping notice deleted after 7s (bots can't send ephemerals to plain messages). Not Discord's DND status: that needs the presences intent, which our verified bot doesn't have (it needs Discord's approval). Toggle: `moderation_block_staff_ping`. Old `mod_cases` rows with action `verbal` still render.
 - Code blocks are exempt from the emoji and newline filters (users paste crash logs).
 - The excessive-caps filter was removed on 2026-10-11 at Bruno's request. Don't re-add it.
 - Scam images stay in shadow mode (`moderation_scam_images_enforce=False`) until the user says otherwise. Learning happens only on an explicit staff click.

@@ -71,18 +71,16 @@ def has_staff_rank(member, settings) -> bool:
     return is_bruno(member) or bool({role.id for role in getattr(member, "roles", [])} & staff_role_ids(settings))
 
 
-def pings_dnd_staff(message: discord.Message, settings) -> bool:
-    """A typed <@user> mention of a staff member on Do Not Disturb, by a non-staff author. Reply pings and
-    role pings don't count. Needs the presences intent, or every status reads offline."""
-    guild = message.guild
+def pinged_staff_ids(message: discord.Message, settings) -> list[int]:
+    """Staff a non-staff author mentioned by typing <@user>. Reply pings and role pings don't count."""
     if not message.raw_mentions or has_staff_rank(message.author, settings):
-        return False
-    return any(
-        (target := guild.get_member(user_id)) is not None
-        and target.status is discord.Status.dnd
-        and has_staff_rank(target, settings)
-        for user_id in message.raw_mentions
-    )
+        return []
+    guild = message.guild
+    return [
+        user_id
+        for user_id in dict.fromkeys(message.raw_mentions)
+        if (target := guild.get_member(user_id)) is not None and has_staff_rank(target, settings)
+    ]
 
 
 def can_use_ai_support(

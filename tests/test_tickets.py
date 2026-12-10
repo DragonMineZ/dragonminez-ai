@@ -1071,22 +1071,17 @@ class TicketReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cog_module, "note_ticket_message", AsyncMock()) as self.noted:
             await cog.on_message(message)
 
-    def test_pings_dnd_staff_only_for_typed_mentions_of_staff_on_dnd(self):
-        from bulmaai.utils.permissions import has_staff_rank, pings_dnd_staff
+    def test_pinged_staff_ids_only_counts_typed_mentions_of_staff(self):
+        from bulmaai.utils.permissions import has_staff_rank, pinged_staff_ids
 
-        def ping(status, *, author=member(OWNER_ID), users=(STAFF_ID,), roles=()):
-            message = self.message(author, users=users, roles=roles)
-            staff = SimpleNamespace(id=STAFF_ID, roles=[SimpleNamespace(id=HELPER_ROLE)], status=status)
-            other = SimpleNamespace(id=555, roles=[], status=discord.Status.dnd)
-            message.guild = SimpleNamespace(get_member={STAFF_ID: staff, 555: other}.get)
-            return pings_dnd_staff(message, SETTINGS)
+        def ping(*, author=member(OWNER_ID), users=(STAFF_ID,), roles=()):
+            return pinged_staff_ids(self.message(author, users=users, roles=roles), SETTINGS)
 
-        self.assertTrue(ping(discord.Status.dnd))
-        self.assertFalse(ping(discord.Status.online))
-        self.assertFalse(ping(discord.Status.offline))
-        self.assertFalse(ping(discord.Status.dnd, users=(555,)))
-        self.assertFalse(ping(discord.Status.dnd, users=(), roles=(MOD_ROLE,)))
-        self.assertFalse(ping(discord.Status.dnd, author=member(STAFF_ID, HELPER_ROLE)))
+        self.assertEqual(ping(), [STAFF_ID])
+        self.assertEqual(ping(users=(STAFF_ID, 555, STAFF_ID)), [STAFF_ID])
+        self.assertEqual(ping(users=(555,)), [])
+        self.assertEqual(ping(users=(), roles=(MOD_ROLE,)), [])
+        self.assertEqual(ping(author=member(STAFF_ID, HELPER_ROLE)), [])
         self.assertTrue(has_staff_rank(member(STAFF_ID, HELPER_ROLE), SETTINGS))
         self.assertFalse(has_staff_rank(member(OWNER_ID), SETTINGS))
 

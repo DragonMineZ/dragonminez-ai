@@ -593,11 +593,12 @@ class Settings:
     moderation_new_account_action: str = "alert"
     # Scam images: known scam pictures matched by perceptual hash; distance is bits apart out of 64 (lower = stricter).
     moderation_scam_images_enabled: bool = True
-    # Shadow mode while the list is new: a match only posts a review alert (Delete & learn / Dismiss).
-    moderation_scam_images_enforce: bool = False
+    # Matches are deleted; False is shadow mode (a match only posts a review alert: Delete & learn / Dismiss).
+    moderation_scam_images_enforce: bool = True
     moderation_scam_image_distance: int = 6
-    # Images no known hash matched, from members who joined within this many days (0 = everyone), are read by
-    # ai_vision_model; a scam screenshot only alerts staff, whose "Delete & learn" adds it to the hash list.
+    # Images no known hash matched are read by ai_vision_model: those of members who joined within this many days
+    # (0 = everyone), plus anyone's scam-shaped posts (2+ images with little text, or images reposted in another
+    # channel). 70%+ sure alerts staff, 80%+ deletes and learns, and a scam posted in 2+ channels also times out.
     moderation_scam_image_ai_enabled: bool = True
     moderation_scam_image_ai_member_days: int = 14
     # Weekly digest, Mondays; empty channel = the text channel named staff-general.

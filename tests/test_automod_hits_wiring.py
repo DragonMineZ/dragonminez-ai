@@ -294,6 +294,23 @@ class ScamImageEvaluationTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(decision.scam_hash_id, 7)
         note_hit.assert_awaited_once_with(7)
 
+    async def test_forwarded_images_are_hashed(self) -> None:
+        guild, author = _guild_and_author()
+        message = _make_message(1, guild, author)
+        message.snapshots = [SimpleNamespace(message=SimpleNamespace(content="", attachments=[FakeAttachment()]))]
+        cog = _make_cog(moderation_scam_images_enforce=True)
+
+        with (
+            patch("bulmaai.services.scam_images.is_empty", return_value=False),
+            patch("bulmaai.services.scam_images.hash_variants", AsyncMock(return_value=(0x0F0F0F0F0F0F0F0F,))),
+            patch.dict("bulmaai.services.scam_images._hashes", {7: 0x0F0F0F0F0F0F0F0F}, clear=True),
+            patch("bulmaai.services.scam_images.note_hit", AsyncMock()),
+        ):
+            result = await cog._evaluate_scam_images(message)
+
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0].scam_hash_id, 7)
+
     async def test_enforce_mode_match_deletes(self) -> None:
         guild, author = _guild_and_author()
         attachment = FakeAttachment()
@@ -326,6 +343,34 @@ class ScamCheckPrecedenceTests(unittest.TestCase):
         link = ModerationDecision(action=ModerationAction.DELETE, reason="blocked_domain")
         self.assertFalse(scam_check_applies(link, enforcing=True))
 
+    def test_a_deleted_scam_sprayed_across_channels_or_in_a_burst_times_out(self) -> None:
+        from bulmaai.cogs.moderation import scam_spray
+
+        delete = ModerationDecision(action=ModerationAction.DELETE, reason="scam_image", details="matches #7")
+        self.assertIs(scam_spray(delete, 1), delete)
+        self.assertEqual(scam_spray(delete, 2).action, ModerationAction.TIMEOUT)
+        self.assertEqual(scam_spray(delete, 2).details, "matches #7, posted in 2 channels")
+        self.assertEqual(scam_spray(delete, 1, burst=True).action, ModerationAction.TIMEOUT)
+        alert = ModerationDecision(action=ModerationAction.ALERT, reason="scam_image")
+        self.assertIs(scam_spray(alert, 5, burst=True), alert)
+
+    def test_spread_counts_channels_with_the_same_file(self) -> None:
+        from bulmaai.services.moderation import AttachmentInfo, MessageSignal
+
+        cog = _make_cog()
+        now = time.monotonic()
+        same, other = (2048, 800, 600), (999, 800, 600)
+        cog._recent_images = {(1, 3): {
+            1: ImagePost(posted_at=now - 300, channel_id=10, signatures=(same,)),
+            2: ImagePost(posted_at=now - 900, channel_id=11, signatures=(same,)),  # older than the purge window
+            3: ImagePost(posted_at=now, channel_id=12, signatures=(other,)),
+            4: ImagePost(posted_at=now, channel_id=13, signatures=(same,)),
+        }}
+        signal = MessageSignal(guild_id=1, channel_id=13, author_id=3, content="", attachments=(
+            AttachmentInfo(filename="image.png", content_type="image/png", size=2048, width=800, height=600),
+        ))
+        self.assertEqual(cog._spread_channels(signal), 2)
+
 
 class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
     def _cog(self, **overrides) -> ModerationCog:
@@ -340,26 +385,47 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
         cog._scam_ai_tasks = set()
         return cog
 
-    def _message(self, *, joined_days_ago: int):
+    def _message(self, *, joined_days_ago: int, images: int = 1, content: str = ""):
         guild, author = _guild_and_author()
         author.joined_at = discord.utils.utcnow() - timedelta(days=joined_days_ago)
-        return _make_message(1, guild, author, attachments=[FakeAttachment()])
+        attachments = [FakeAttachment(url=f"https://cdn.discordapp.com/{i}.png") for i in range(images)]
+        message = _make_message(1, guild, author, attachments=attachments)
+        message.content = content
+        return message
 
     def test_reads_only_newer_members_within_the_per_member_cap(self) -> None:
         cog = self._cog()
         with patch("bulmaai.services.ai_budget.is_paused", return_value=False):
-            self.assertIsNone(cog._scam_ai_target(self._message(joined_days_ago=30), frozenset()))
+            self.assertEqual(cog._scam_ai_targets(self._message(joined_days_ago=30), frozenset()), [])
             newcomer = self._message(joined_days_ago=1)
-            picks = [cog._scam_ai_target(newcomer, frozenset()) for _ in range(4)]
-            self.assertEqual(sum(pick is not None for pick in picks), 3)
-            self.assertIsNone(self._cog()._scam_ai_target(newcomer, frozenset({"scam_image_ai"})))
-            self.assertIsNotNone(self._cog(moderation_scam_image_ai_member_days=0)._scam_ai_target(
+            picks = [cog._scam_ai_targets(newcomer, frozenset()) for _ in range(4)]
+            self.assertEqual(sum(bool(pick) for pick in picks), 3)
+            self.assertEqual(self._cog()._scam_ai_targets(newcomer, frozenset({"scam_image_ai"})), [])
+            self.assertTrue(self._cog(moderation_scam_image_ai_member_days=0)._scam_ai_targets(
                 self._message(joined_days_ago=900), frozenset()
             ))
         with patch("bulmaai.services.ai_budget.is_paused", return_value=True):
-            self.assertIsNone(self._cog()._scam_ai_target(self._message(joined_days_ago=1), frozenset()))
+            self.assertEqual(self._cog()._scam_ai_targets(self._message(joined_days_ago=1), frozenset()), [])
 
-    async def _check(self, confidence: float):
+    def test_hijacked_old_accounts_are_read_when_the_post_is_scam_shaped(self) -> None:
+        with patch("bulmaai.services.ai_budget.is_paused", return_value=False):
+            gallery = self._message(joined_days_ago=900, images=6, content="Bro,")
+            self.assertEqual(len(self._cog()._scam_ai_targets(gallery, frozenset())), 4)
+            for quiet in (
+                self._message(joined_days_ago=900, images=1, content=""),
+                self._message(joined_days_ago=900, images=3, content="look at my new base, took me three whole days"),
+            ):
+                self.assertEqual(self._cog()._scam_ai_targets(quiet, frozenset()), [])
+            reposted = self._message(joined_days_ago=900, images=1, content="check this out")
+            self.assertEqual(len(self._cog()._scam_ai_targets(reposted, frozenset(), spread=2)), 1)
+
+    def test_forwarded_images_are_read(self) -> None:
+        message = self._message(joined_days_ago=1, images=0)
+        message.snapshots = [SimpleNamespace(message=SimpleNamespace(content="", attachments=[FakeAttachment()]))]
+        with patch("bulmaai.services.ai_budget.is_paused", return_value=False):
+            self.assertEqual(len(self._cog()._scam_ai_targets(message, frozenset())), 1)
+
+    async def _check(self, confidence: float, *, spread: int = 0):
         from bulmaai.services.scam_images import AiRead
 
         cog = self._cog()
@@ -380,11 +446,60 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
             patch("bulmaai.services.scam_images.ai_read", AsyncMock(return_value=read)),
             patch("bulmaai.services.scam_images.dhash", return_value=0xF0F0),
         ):
-            await cog._scam_ai_check(message, message.attachments[0])
+            await cog._scam_ai_check(message, message.attachments, spread=spread)
         return cog, message, incident
 
+    async def test_sure_scam_posted_in_two_channels_times_out(self) -> None:
+        cog, _message, incident = await self._check(0.8, spread=2)
+
+        decision = cog._apply_decision.await_args.args[1]
+        self.assertEqual(decision.action, ModerationAction.TIMEOUT)
+        self.assertIn("posted in 2 channels", decision.details)
+        cog._auto_learn.assert_awaited_once_with(incident)
+
+    async def test_only_the_images_the_ai_picked_are_learned(self) -> None:
+        from bulmaai.services.scam_images import AiRead
+
+        cog = self._cog()
+        message = self._message(joined_days_ago=900, images=2, content="Bro,")
+        incident = SimpleNamespace(hit_id=42)
+
+        async def apply(flagged, decision):
+            cog._incidents[(flagged.guild.id, flagged.author.id)] = incident
+
+        cog._apply_decision = AsyncMock(side_effect=apply)
+        cog._add_image_hashes = AsyncMock()
+        cog._auto_learn = AsyncMock()
+        read = AiRead(scam=True, kind="crypto_casino", confidence=0.95, text="WIN50", images=(1,))
+        with (
+            patch("bulmaai.services.scam_images.fetch_preview", AsyncMock(side_effect=[b"real", b"scam"])),
+            patch("bulmaai.services.scam_images.ai_read", AsyncMock(return_value=read)) as ai_read,
+            patch("bulmaai.services.scam_images.dhash", side_effect={b"real": 0xAAAA, b"scam": 0x5555}.get),
+        ):
+            await cog._scam_ai_check(message, message.attachments)
+
+        self.assertEqual(ai_read.await_args.args[0], [b"real", b"scam"])
+        cog._add_image_hashes.assert_awaited_once_with(incident, (0x5555,))
+
+    async def test_a_failed_fetch_still_reads_the_other_images(self) -> None:
+        cog = self._cog()
+        cog._apply_decision = AsyncMock()
+        message = self._message(joined_days_ago=1, images=2)
+        with (
+            patch("bulmaai.services.scam_images.fetch_preview", AsyncMock(side_effect=[RuntimeError("cdn"), b"img"])),
+            patch("bulmaai.services.scam_images.ai_read", AsyncMock(return_value=None)) as ai_read,
+        ):
+            await cog._scam_ai_check(message, message.attachments)
+
+        self.assertEqual(ai_read.await_args.args[0], [b"img"])
+
+    async def test_likely_scam_in_two_channels_still_only_alerts(self) -> None:
+        cog, _message, _incident = await self._check(0.75, spread=2)
+
+        self.assertEqual(cog._apply_decision.await_args.args[1].action, ModerationAction.ALERT)
+
     async def test_likely_scam_alerts_and_reacts_for_staff(self) -> None:
-        cog, message, incident = await self._check(0.8)
+        cog, message, incident = await self._check(0.75)
 
         decision = cog._apply_decision.await_args.args[1]
         self.assertEqual(decision.action, ModerationAction.ALERT)
@@ -397,7 +512,7 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
         cog._auto_learn.assert_not_awaited()
 
     async def test_sure_scam_is_deleted_and_learned_without_reactions(self) -> None:
-        cog, message, incident = await self._check(0.9)
+        cog, message, incident = await self._check(0.8)
 
         self.assertEqual(cog._apply_decision.await_args.args[1].action, ModerationAction.DELETE)
         cog._add_image_hashes.assert_awaited_once_with(incident, (0xF0F0,))
@@ -419,8 +534,75 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
                 patch("bulmaai.services.scam_images.fetch_preview", AsyncMock(return_value=b"img")),
                 patch("bulmaai.services.scam_images.ai_read", AsyncMock(return_value=read)),
             ):
-                await cog._scam_ai_check(message, message.attachments[0])
+                await cog._scam_ai_check(message, message.attachments)
             cog._apply_decision.assert_not_awaited()
+
+
+class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
+    """A hijacked older member posting known scam images, through _inspect_message."""
+
+    def setUp(self) -> None:
+        from unittest.mock import MagicMock
+
+        from bulmaai.services.moderation import ModerationConfig, ModerationState
+
+        self.guild, _ = _guild_and_author()
+        author = MagicMock(spec=discord.Member)
+        author.id, author.bot, author.guild, author.roles = 3, False, self.guild, []
+        author.top_role, author.joined_at = Role(1), discord.utils.utcnow() - timedelta(days=900)
+        author.guild_permissions = SimpleNamespace(administrator=False, mention_everyone=False)
+        author.timeout_for = AsyncMock()
+        self.author = author
+        cog = _make_cog(moderation_enabled=True, moderation_scam_images_enforce=True, moderation_filter_rules="")
+        cog._state, cog._phishdestroy, cog._scam_ai_tasks = ModerationState(), None, set()
+        cog._is_exempt = lambda *_: False
+        cog._decision_config = lambda *_: ModerationConfig()
+        self.cog = cog
+
+    def post(self, message_id: int, channel_id: int, *sizes: int):
+        attachments = [FakeAttachment(size=size, url=f"https://cdn.discordapp.com/{size}.png") for size in sizes]
+        message = _make_message(message_id, self.guild, self.author, channel_id=channel_id, attachments=attachments)
+        message.content, message.raw_mentions, message.raw_role_mentions = "Bro,", [], []
+        return message
+
+    async def inspect(self, *messages) -> None:
+        with (
+            patch("bulmaai.services.scam_images.is_empty", return_value=False),
+            patch("bulmaai.services.scam_images.hash_variants", AsyncMock(return_value=(0x0F0F0F0F0F0F0F0F,))),
+            patch.dict("bulmaai.services.scam_images._hashes", {7: 0x0F0F0F0F0F0F0F0F}, clear=True),
+            patch("bulmaai.services.scam_images.note_hit", AsyncMock()),
+            patch("bulmaai.services.automod_hits.record_hit", AsyncMock(return_value=42)),
+            patch("bulmaai.services.automod_hits.update_hit", AsyncMock()),
+        ):
+            for message in messages:
+                await self.cog._inspect_message(message)
+
+    def incident(self):
+        return self.cog._incidents[(self.guild.id, self.author.id)]
+
+    async def test_known_scam_reposted_in_a_second_channel_times_the_hijacked_account_out(self) -> None:
+        first = self.post(1, 10, 2048)
+        await self.inspect(first)
+        first.delete.assert_awaited_once()
+        self.author.timeout_for.assert_not_awaited()
+
+        await self.inspect(self.post(2, 11, 2048))
+
+        self.author.timeout_for.assert_awaited_once()
+        self.assertEqual(self.incident().decision.action, ModerationAction.TIMEOUT)
+        self.assertIn("posted in 2 channels", self.incident().decision.details)
+
+    async def test_a_known_scam_in_an_unconfirmed_burst_is_only_deleted(self) -> None:
+        await self.inspect(self.post(1, 10, 100, 200), self.post(2, 10, 300))
+
+        self.author.timeout_for.assert_not_awaited()
+        self.assertEqual(self.incident().decision.action, ModerationAction.DELETE)
+
+    async def test_a_known_scam_in_a_confirmed_burst_times_out_at_once(self) -> None:
+        await self.inspect(self.post(1, 10, 100, 200), self.post(2, 11, 300))
+
+        self.author.timeout_for.assert_awaited_once()
+        self.assertIn("in an image burst", self.incident().decision.details)
 
 
 class ScamImageReasonClassificationTests(unittest.TestCase):

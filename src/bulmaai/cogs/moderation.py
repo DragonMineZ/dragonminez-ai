@@ -60,10 +60,15 @@ IMAGE_BURST_CONFIRM_SECONDS = 8
 IMAGE_BURST_REASON = "image burst"
 SCAM_AI_REASON = "scam_image_ai"
 SCAM_AI_MIN_CONFIDENCE = 0.7  # flagged: alert + 🗑️/✅ reactions for staff
-SCAM_AI_AUTO_CONFIDENCE = 0.9  # deleted and learned straight away
+SCAM_AI_AUTO_CONFIDENCE = 0.8  # deleted and learned straight away
 # ponytail: in-memory cap on AI image reads per member, so one flood can't drain the AI budget.
 SCAM_AI_PER_USER = 3
 SCAM_AI_WINDOW_SECONDS = 600
+# Hijacked accounts post 2-4 scam screenshots captioned "Bro," or nothing, so older members' posts of that shape are
+# read too. ponytail: fixed word cap; raise it if scammers start writing captions.
+SCAM_SHAPE_MAX_WORDS = 5
+# A scam being deleted whose images this author also posted in another channel is a hijacked account spraying.
+SCAM_SPRAY_CHANNELS = 2
 # ponytail: fixed 10-minute timeout for a human escalated by repeated content-filter hits;
 # spam-bot-shaped incidents (image/link burst, cross-channel duplicate_spam) keep the long one.
 HUMAN_ESCALATION_TIMEOUT_SECONDS = 600
@@ -104,6 +109,23 @@ def scam_check_applies(decision: ModerationDecision, *, enforcing: bool) -> bool
         decision.action is ModerationAction.ALLOW
         or (enforcing and decision.reason == IMAGE_BURST_REASON)
     )
+
+
+def scam_spray(decision: ModerationDecision, channels: int, *, burst: bool = False) -> ModerationDecision:
+    """A scam being deleted whose images went to SCAM_SPRAY_CHANNELS+ channels (a hijacked account) or that came in
+    an image burst times the author out and purges their recent messages, like a confirmed image burst.
+    Alerts (shadow mode, unsure AI reads) stay alerts."""
+    if decision.action is not ModerationAction.DELETE:
+        return decision
+    if burst:
+        return replace(decision, action=ModerationAction.TIMEOUT, details=f"{decision.details}, in an image burst")
+    if channels >= SCAM_SPRAY_CHANNELS:
+        return replace(decision, action=ModerationAction.TIMEOUT, details=f"{decision.details}, posted in {channels} channels")
+    return decision
+
+
+def scam_shaped(image_count: int, text: str) -> bool:
+    return image_count >= 2 and len(text.split()) <= SCAM_SHAPE_MAX_WORDS
 
 
 @dataclass
@@ -285,7 +307,7 @@ class ModerationCog(ReloadableCog):
         if decision.invites:
             lines.append("**Invites** " + ", ".join(f"`{invite.domain}/{invite.code}`" for invite in decision.invites[:5]))
         # Images already show in the gallery; only list the other files.
-        files = [a for a in message.attachments if not (a.content_type or "").startswith("image/")]
+        files = [a for a in full_attachments(message) if not (a.content_type or "").startswith("image/")]
         if files:
             lines.append("**Attachments** " + ", ".join(f"`{a.filename.replace('`', '')}`" for a in files[:6]))
         return "\n".join(lines)[:1800]
@@ -366,26 +388,28 @@ class ModerationCog(ReloadableCog):
     @staticmethod
     def _alert_quote(message: discord.Message) -> str | None:
         """The flagged text, captured while it still exists (flagged messages are usually deleted)."""
-        quote = quote_block(getattr(message, "content", None))
-        count = len(getattr(message, "attachments", None) or [])
+        quote = quote_block(full_content(message))
+        count = len(full_attachments(message))
         note = f"-# {count} attachment{'s' if count != 1 else ''}" if count else None
         return "\n".join(part for part in (quote, note) if part) or None
 
     @staticmethod
     def _first_image_attachment(message: discord.Message) -> "discord.Attachment | None":
-        images = extract_image_attachments(message.attachments)
+        attachments = full_attachments(message)
+        images = extract_image_attachments(attachments)
         if not images:
             return None
         first_url = images[0].url
-        return next((attachment for attachment in message.attachments if attachment.url == first_url), None)
+        return next((attachment for attachment in attachments if attachment.url == first_url), None)
 
     async def _build_alert_files(self, message: discord.Message) -> tuple[list[discord.File], tuple[str, ...]]:
         """Reviewable copies of up to 4 flagged images, re-uploaded since the original message (and its
         attachment URLs) is often purged before staff look at the alert."""
-        urls = {image.url for image in extract_image_attachments(message.attachments)[:4]}
+        attachments = full_attachments(message)
+        urls = {image.url for image in extract_image_attachments(attachments)[:4]}
         files: list[discord.File] = []
         names: list[str] = []
-        for attachment in (a for a in message.attachments if a.url in urls):
+        for attachment in (a for a in attachments if a.url in urls):
             try:
                 data = await scam_images.fetch_preview(attachment)
             except Exception:
@@ -570,7 +594,7 @@ class ModerationCog(ReloadableCog):
         if is_new:
             await self._record_hit(message, incident)
 
-        incident.images += sum(1 for a in getattr(message, "attachments", ()) if (a.content_type or "").startswith("image/"))
+        incident.images += sum(1 for a in full_attachments(message) if (a.content_type or "").startswith("image/"))
         if incident.decision.action in (ModerationAction.DELETE, ModerationAction.TIMEOUT):
             if await self._delete_message(message, incident.decision):
                 incident.deleted += 1
@@ -850,18 +874,49 @@ class ModerationCog(ReloadableCog):
         if not images:
             return
         now = time.monotonic()
-        keep_for = self._settings().moderation_image_burst_window_seconds + IMAGE_BURST_CONFIRM_SECONDS
+        settings = self._settings()
+        # The burst only looks at its own short window; _spread_channels looks back over the purge window.
+        keep_for = max(
+            settings.moderation_image_burst_window_seconds + IMAGE_BURST_CONFIRM_SECONDS,
+            settings.moderation_image_burst_purge_seconds,
+        )
         self._recent_images = {
             key: posts
             for key, posts in self._recent_images.items()
             if any(now - post.posted_at <= keep_for for post in posts.values())
         }
-        posts = self._recent_images.setdefault((signal.guild_id, signal.author_id), {})
+        key = (signal.guild_id, signal.author_id)
+        # A member who keeps posting never drops out above, so their own old posts are dropped here.
+        posts = {
+            message_id: post
+            for message_id, post in self._recent_images.get(key, {}).items()
+            if now - post.posted_at <= keep_for
+        }
+        self._recent_images[key] = posts
         # Keyed by message id so a re-inspected message can never look like a repost of itself.
         posts[message.id] = ImagePost(
             posted_at=now,
             channel_id=signal.channel_id,
             signatures=tuple(image_signature(image) for image in images),
+        )
+
+    def _spread_channels(self, signal: MessageSignal) -> int:
+        """How many channels (this one included) this author posted any of this message's images in within the
+        purge window. ponytail: same file = same (size, width, height); copies re-cropped per post don't count."""
+        signatures = {image_signature(image) for image in extract_image_attachments(signal.attachments) if image.size}
+        if not signatures:
+            return 0
+        cutoff = time.monotonic() - self._settings().moderation_image_burst_purge_seconds
+        posts = self._recent_images.get((signal.guild_id, signal.author_id), {}).values()
+        return len({post.channel_id for post in posts if post.posted_at >= cutoff and signatures & set(post.signatures)})
+
+    def _image_burst_confirmed(self, key: tuple[int, int]) -> str | None:
+        settings = self._settings()
+        return confirm_image_burst(
+            tuple(self._recent_images.get(key, {}).values()),
+            now=time.monotonic(),
+            window_seconds=settings.moderation_image_burst_window_seconds + IMAGE_BURST_CONFIRM_SECONDS,
+            min_images=settings.moderation_image_burst_count,
         )
 
     async def _confirm_then_apply_image_burst(self, message: discord.Message, decision: ModerationDecision) -> None:
@@ -880,13 +935,7 @@ class ModerationCog(ReloadableCog):
         finally:
             messages = self._pending_image_bursts.pop(key, [message])
 
-        settings = self._settings()
-        confirmed_by = confirm_image_burst(
-            tuple(self._recent_images.get(key, {}).values()),
-            now=time.monotonic(),
-            window_seconds=settings.moderation_image_burst_window_seconds + IMAGE_BURST_CONFIRM_SECONDS,
-            min_images=settings.moderation_image_burst_count,
-        )
+        confirmed_by = self._image_burst_confirmed(key)
         if confirmed_by is None:
             log.info(
                 "Image burst not confirmed; no action taken",
@@ -934,7 +983,7 @@ class ModerationCog(ReloadableCog):
         attachments = [
             attachment
             for flagged in messages
-            for attachment in flagged.attachments
+            for attachment in full_attachments(flagged)
             if scam_images.is_hashable(attachment)
         ]
         if not attachments:
@@ -973,10 +1022,15 @@ class ModerationCog(ReloadableCog):
                 decision = phishdestroy_decision
 
         scam_hash_value: int | None = None
+        spread = 0 if is_edit else self._spread_channels(signal)
         if not is_edit and scam_check_applies(decision, enforcing=self._settings().moderation_scam_images_enforce):
             scam_hit = await self._evaluate_scam_images(message, off)
             if scam_hit is not None:
-                decision, scam_hash_value = scam_hit
+                # The burst skips its settle delay here, so it must already pass the burst's second look.
+                burst = decision.reason == IMAGE_BURST_REASON and self._image_burst_confirmed(
+                    (message.guild.id, message.author.id)
+                ) is not None
+                decision, scam_hash_value = scam_spray(scam_hit[0], spread, burst=burst), scam_hit[1]
 
         decision = apply_rule_action(
             decision,
@@ -992,24 +1046,31 @@ class ModerationCog(ReloadableCog):
             if incident is not None:
                 await self._add_image_hashes(incident, (scam_hash_value,))
         elif not is_edit and decision.action is ModerationAction.ALLOW:
-            attachment = self._scam_ai_target(message, off)
-            if attachment is not None:
-                task = asyncio.create_task(self._scam_ai_check(message, attachment))
+            attachments = self._scam_ai_targets(message, off, spread=spread)
+            if attachments:
+                task = asyncio.create_task(self._scam_ai_check(message, attachments, spread=spread))
                 self._scam_ai_tasks.add(task)
                 task.add_done_callback(self._scam_ai_tasks.discard)
 
-    def _scam_ai_target(self, message: discord.Message, off: frozenset[str]) -> discord.Attachment | None:
-        """The image to have the AI read: the first hashable one, from a newer member, within the per-member cap."""
+    def _scam_ai_targets(self, message: discord.Message, off: frozenset[str], *, spread: int = 0) -> list:
+        """The images (up to scam_images.AI_MAX_IMAGES) to have the AI read in one call, within the per-member cap:
+        a newer member's, or anyone's when the post is scam-shaped (2+ images with little text) or its images were
+        already posted in another channel. Hijacked accounts are established members, so join age alone misses them."""
         settings = self._settings()
         if not settings.moderation_scam_image_ai_enabled or SCAM_AI_REASON in off or ai_budget.is_paused(settings):
-            return None
-        attachment = next((a for a in message.attachments if scam_images.is_hashable(a)), None)
-        if attachment is None:
-            return None
+            return []
+        attachments = [a for a in full_attachments(message) if scam_images.is_hashable(a)]
+        if not attachments:
+            return []
         days = settings.moderation_scam_image_ai_member_days
         joined = getattr(message.author, "joined_at", None)
-        if days > 0 and (joined is None or discord.utils.utcnow() - joined > timedelta(days=days)):
-            return None
+        newcomer = days <= 0 or (joined is not None and discord.utils.utcnow() - joined <= timedelta(days=days))
+        if not (
+            newcomer
+            or spread >= SCAM_SPRAY_CHANNELS
+            or scam_shaped(len(attachments), full_content(message))
+        ):
+            return []
         now = time.monotonic()
         if len(self._scam_ai_reads) > 1000:
             self._scam_ai_reads = {
@@ -1017,35 +1078,42 @@ class ModerationCog(ReloadableCog):
             }
         reads = [at for at in self._scam_ai_reads.get(message.author.id, ()) if now - at < SCAM_AI_WINDOW_SECONDS]
         if len(reads) >= SCAM_AI_PER_USER:
-            return None
+            return []
         self._scam_ai_reads[message.author.id] = [*reads, now]
-        return attachment
+        return attachments[: scam_images.AI_MAX_IMAGES]
 
-    async def _scam_ai_check(self, message: discord.Message, attachment: discord.Attachment) -> None:
-        """A sure scam read (SCAM_AI_AUTO_CONFIDENCE) is deleted and its image learned at once. A likely one only
-        alerts, and Bulma reacts on the image: a staff member's 🗑️ deletes and learns it, ✅ dismisses it
+    async def _scam_ai_check(self, message: discord.Message, attachments: list, *, spread: int = 0) -> None:
+        """A sure scam read (SCAM_AI_AUTO_CONFIDENCE) is deleted and its images learned at once; when the same images
+        went to other channels too (spread), the account is also timed out and purged (scam_spray). A likely one
+        only alerts, and Bulma reacts on the message: a staff member's 🗑️ deletes and learns it, ✅ dismisses it
         (cogs/mod_interactions.on_raw_reaction_add), same as the alert's buttons."""
         try:
-            data = await scam_images.fetch_preview(attachment)
-            read = await scam_images.ai_read(data, model=self._settings().ai_vision_model) if data else None
+            previews = await asyncio.gather(
+                *(scam_images.fetch_preview(attachment) for attachment in attachments), return_exceptions=True
+            )
+            images = [data for data in previews if isinstance(data, bytes) and data]
+            read = await scam_images.ai_read(images, model=self._settings().ai_vision_model) if images else None
         except Exception:
             log.info("Scam image AI read failed", exc_info=True, extra={"event": "scam_image_ai_failed"})
             return
         if read is None or not read.scam or read.confidence < SCAM_AI_MIN_CONFIDENCE:
             return
         sure = read.confidence >= SCAM_AI_AUTO_CONFIDENCE
-        value = scam_images.dhash(data)  # from the copy already fetched: a delete may take the original away
+        # Only the images the AI says show the scam (all when it names none), so a real screenshot posted alongside
+        # isn't learned; hashed from the copies already fetched, since a delete may take the originals away.
+        flagged = [images[position] for position in read.images] or images
+        values = tuple(dict.fromkeys(value for data in flagged if (value := scam_images.dhash(data)) is not None))
         quoted = defang(discord.utils.escape_markdown(" ".join(read.text.split()))) or "no text"
         decision = ModerationDecision(
             action=ModerationAction.DELETE if sure else ModerationAction.ALERT,
             reason=SCAM_AI_REASON,
             details=f"AI reads a {read.kind.replace('_', ' ')} scam screenshot ({read.confidence:.0%} sure): {quoted}",
         )
-        await self._apply_decision(message, decision)
+        await self._apply_decision(message, scam_spray(decision, spread))
         incident = self._incidents.get((message.guild.id, message.author.id))
-        if incident is None or incident.hit_id is None or value is None:
+        if incident is None or incident.hit_id is None or not values:
             return
-        await self._add_image_hashes(incident, (value,))
+        await self._add_image_hashes(incident, values)
         if sure:
             await self._auto_learn(incident)
             return
@@ -1068,7 +1136,7 @@ class ModerationCog(ReloadableCog):
             or scam_images.is_empty()
         ):
             return None
-        hashable = [attachment for attachment in message.attachments if scam_images.is_hashable(attachment)]
+        hashable = [attachment for attachment in full_attachments(message) if scam_images.is_hashable(attachment)]
         if not hashable:
             return None
         images = await asyncio.gather(*(scam_images.hash_variants(attachment) for attachment in hashable))

@@ -36,17 +36,30 @@ def png(pattern: str, *, resize_to=None, fmt="PNG") -> bytes:
 
 
 class AiReadTests(unittest.IsolatedAsyncioTestCase):
-    async def _read(self, text: str):
+    async def _read(self, text: str, images=None):
         response = SimpleNamespace(stop_reason="end_turn", content=[SimpleNamespace(type="text", text=text)])
         create = AsyncMock(return_value=response)
         with (
             patch.object(scam_images.ai_client.client.messages, "create", create),
             patch("bulmaai.services.ai_budget.record_response") as record,
         ):
-            result = await scam_images.ai_read(png("poster"), model="claude-haiku-5-5")
+            result = await scam_images.ai_read(images or [png("poster")], model="claude-haiku-5-5")
         record.assert_called_once_with(response, "scam_image_ai")
         self.assertEqual(create.await_args.kwargs["messages"][0]["content"][0]["source"]["media_type"], "image/jpeg")
+        self.create = create
         return result
+
+    async def test_one_call_reads_every_decodable_image_up_to_the_cap(self):
+        await self._read('{"scam": false, "kind": "none", "confidence": 0.9, "text": ""}', [png("poster"), b"nope", *[png("checker")] * 5])
+        content = self.create.await_args.kwargs["messages"][0]["content"]
+        self.assertEqual([block["type"] for block in content], ["image"] * 3 + ["text"])
+
+    async def test_picked_images_map_back_to_the_given_positions(self):
+        read = await self._read(
+            '{"scam": true, "kind": "crypto_casino", "confidence": 0.9, "text": "", "images": [2, 9, 2]}',
+            [png("poster"), b"nope", png("checker")],
+        )
+        self.assertEqual(read.images, (2,))
 
     async def test_parses_and_clamps_the_answer(self):
         read = await self._read('{"scam": true, "kind": "made_up", "confidence": 3, "text": "WIN50"}')
@@ -57,7 +70,7 @@ class AiReadTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_undecodable_image_skips_the_call(self):
         with patch.object(scam_images.ai_client.client.messages, "create", AsyncMock()) as create:
-            self.assertIsNone(await scam_images.ai_read(b"nope", model="m"))
+            self.assertIsNone(await scam_images.ai_read([b"nope"], model="m"))
         create.assert_not_awaited()
 
 

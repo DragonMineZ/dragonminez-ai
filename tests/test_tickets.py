@@ -1071,21 +1071,29 @@ class TicketReplyTrackingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(cog_module, "note_ticket_message", AsyncMock()) as self.noted:
             await cog.on_message(message)
 
-    def test_pings_staff_counts_typed_staff_mentions_only(self):
-        # Moved to utils.permissions for automod's server-wide staff_ping filter.
-        from bulmaai.utils.permissions import has_staff_rank, pings_staff
+    def test_pings_dnd_staff_only_for_typed_mentions_of_staff_on_dnd(self):
+        from bulmaai.utils.permissions import has_staff_rank, pings_dnd_staff
 
-        for kwargs in ({"users": [STAFF_ID]}, {"roles": [MOD_ROLE]}):
-            self.assertTrue(pings_staff(self.message(member(OWNER_ID), **kwargs), SETTINGS))
-        for kwargs in ({"users": [555]}, {"roles": [TESTER_ROLE]}, {}):
-            self.assertFalse(pings_staff(self.message(member(OWNER_ID), **kwargs), SETTINGS))
+        def ping(status, *, author=member(OWNER_ID), users=(STAFF_ID,), roles=()):
+            message = self.message(author, users=users, roles=roles)
+            staff = SimpleNamespace(id=STAFF_ID, roles=[SimpleNamespace(id=HELPER_ROLE)], status=status)
+            other = SimpleNamespace(id=555, roles=[], status=discord.Status.dnd)
+            message.guild = SimpleNamespace(get_member={STAFF_ID: staff, 555: other}.get)
+            return pings_dnd_staff(message, SETTINGS)
+
+        self.assertTrue(ping(discord.Status.dnd))
+        self.assertFalse(ping(discord.Status.online))
+        self.assertFalse(ping(discord.Status.offline))
+        self.assertFalse(ping(discord.Status.dnd, users=(555,)))
+        self.assertFalse(ping(discord.Status.dnd, users=(), roles=(MOD_ROLE,)))
+        self.assertFalse(ping(discord.Status.dnd, author=member(STAFF_ID, HELPER_ROLE)))
         self.assertTrue(has_staff_rank(member(STAFF_ID, HELPER_ROLE), SETTINGS))
         self.assertFalse(has_staff_rank(member(OWNER_ID), SETTINGS))
 
-    async def test_staff_pings_in_a_ticket_no_longer_warn_from_here(self):
+    async def test_staff_pings_in_a_ticket_get_nothing_from_here(self):
         message = self.message(member(OWNER_ID), users=[STAFF_ID])
         await self.run_listener(message)
-        message.reply.assert_not_called()  # automod's staff_ping filter owns this now
+        message.reply.assert_not_called()
 
     async def test_every_human_message_in_a_ticket_feeds_the_reply_countdown(self):
         for author in (member(OWNER_ID), member(STAFF_ID, HELPER_ROLE)):

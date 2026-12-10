@@ -506,7 +506,7 @@ class TicketsCog(ReloadableCog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        """Every human message in an open ticket feeds the owner's reply countdown (staff pings are automod's staff_ping)."""
+        """Every human message in an open ticket feeds the owner's reply countdown (staff pings only get a notice when the pinged staff member is on Do Not Disturb, cogs/moderation.py)."""
         settings = self.settings
         if (
             message.author.bot

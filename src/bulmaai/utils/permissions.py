@@ -71,13 +71,16 @@ def has_staff_rank(member, settings) -> bool:
     return is_bruno(member) or bool({role.id for role in getattr(member, "roles", [])} & staff_role_ids(settings))
 
 
-def pings_staff(message: discord.Message, settings) -> bool:
-    """Typed <@user>/<@&role> mentions of staff only; reply pings aren't in the content, so they don't count."""
-    if set(message.raw_role_mentions) & staff_role_ids(settings):
-        return True
+def pings_dnd_staff(message: discord.Message, settings) -> bool:
+    """A typed <@user> mention of a staff member on Do Not Disturb, by a non-staff author. Reply pings and
+    role pings don't count. Needs the presences intent, or every status reads offline."""
     guild = message.guild
+    if not message.raw_mentions or has_staff_rank(message.author, settings):
+        return False
     return any(
-        (target := guild.get_member(user_id)) is not None and has_staff_rank(target, settings)
+        (target := guild.get_member(user_id)) is not None
+        and target.status is discord.Status.dnd
+        and has_staff_rank(target, settings)
         for user_id in message.raw_mentions
     )
 

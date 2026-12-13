@@ -205,14 +205,10 @@ _SOURCE: dict[str, Any] = {
             ),
             "boosting_title": "🚀 Server Boosting Rewards",
             "boosting_description": (
-                "Love DragonMineZ? Show your support by boosting the server and unlock exclusive roles "
-                "plus access to the patron chats.\n"
-                "Choose your level and shine across the community."
+                "Love DragonMineZ? Show your support by boosting the server and shine across the community."
             ),
-            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> 1× Boost — Supporter",
-            "boost_tier1_value": "Claim the **Supporter** role and its perks, including the patron chats — your badge of pride in the community.",
-            "boost_tier2_title": "<a:boostgem3:1475248651658854654> 2× Boosts — Contributor",
-            "boost_tier2_value": "Step up to **Contributor** for extra flair, the patron chats and a louder presence in the server.",
+            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> Boost — Supporter",
+            "boost_tier1_value": "Any boost gets you the **Supporter** role and access to the patron chats — your badge of pride in the community.",
             "boosting_footer": "Every boost keeps the server thriving. Thank you for your support.",
             "patreon_label": "Become a Patron",
             "github_label": "GitHub Repository",
@@ -240,14 +236,10 @@ _SOURCE: dict[str, Any] = {
             ),
             "boosting_title": "🚀 Recompensas por Impulsar el Servidor",
             "boosting_description": (
-                "¿Te encanta DragonMineZ? Muestra tu apoyo impulsando el servidor y desbloquea roles exclusivos "
-                "y acceso a los chats de patrons.\n"
-                "Elige tu nivel y destaca en la comunidad."
+                "¿Te encanta DragonMineZ? Muestra tu apoyo impulsando el servidor y destaca en la comunidad."
             ),
-            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> 1× Boost — Supporter",
-            "boost_tier1_value": "Obtén el rol **Supporter** con sus beneficios, incluidos los chats de patrons: tu sello de orgullo en la comunidad.",
-            "boost_tier2_title": "<a:boostgem3:1475248651658854654> 2× Boosts — Contributor",
-            "boost_tier2_value": "Sube a **Contributor** para más estilo, los chats de patrons y una presencia aún más fuerte en el servidor.",
+            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> Boost — Supporter",
+            "boost_tier1_value": "Cualquier boost te da el rol **Supporter** y acceso a los chats de patrons: tu sello de orgullo en la comunidad.",
             "boosting_footer": "Cada boost mantiene el servidor vivo. Gracias por tu apoyo.",
             "patreon_label": "Hazte Patron",
             "github_label": "Repositorio de GitHub",
@@ -275,14 +267,10 @@ _SOURCE: dict[str, Any] = {
             ),
             "boosting_title": "🚀 Recompensas por Impulsionar o Servidor",
             "boosting_description": (
-                "Ama o DragonMineZ? Mostre seu apoio impulsionando o servidor e desbloqueie cargos exclusivos "
-                "e acesso aos chats de patrons.\n"
-                "Escolha seu nível e brilhe na comunidade."
+                "Ama o DragonMineZ? Mostre seu apoio impulsionando o servidor e brilhe na comunidade."
             ),
-            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> 1× Boost — Supporter",
-            "boost_tier1_value": "Garanta o cargo **Supporter** com benefícios exclusivos, incluindo os chats de patrons — seu selo de orgulho na comunidade.",
-            "boost_tier2_title": "<a:boostgem3:1475248651658854654> 2× Boosts — Contributor",
-            "boost_tier2_value": "Suba para **Contributor** e ganhe os chats de patrons, mais destaque e presença no servidor.",
+            "boost_tier1_title": "<a:nitro_slide:1475248617416691874> Boost — Supporter",
+            "boost_tier1_value": "Qualquer boost te dá o cargo **Supporter** e acesso aos chats de patrons — seu selo de orgulho na comunidade.",
             "boosting_footer": "Cada boost fortalece o servidor. Obrigado pelo seu apoio.",
             "patreon_label": "Torne-se um Patron",
             "github_label": "Repositório do GitHub",
@@ -320,7 +308,6 @@ def _support_card(data: dict[str, Any]) -> dict[str, Any]:
             {"type": "separator", "divider": True, "spacing": "large"},
             {"type": "text", "text": f"## {data['boosting_title']}\n{data['boosting_description']}"},
             part("boost_tier1_title", "boost_tier1_value"),
-            part("boost_tier2_title", "boost_tier2_value"),
             {"type": "text", "text": f"-# {data['boosting_footer']}"},
             {"type": "separator", "divider": True, "spacing": "small"},
             {

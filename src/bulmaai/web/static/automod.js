@@ -110,7 +110,7 @@
     "Scam screenshots (AI)": "Capturas de estafa (IA)",
     "Haiku reads unknown images from newer members, and anyone's posts with 2+ images and little text or reposted in another channel.":
       "Haiku lee las imágenes desconocidas de miembros nuevos, y las publicaciones de cualquiera con 2+ imágenes y poco texto o repetidas en otro canal.",
-    "Alerts at 70%, deletes at 80%": "Avisa al 70%, borra al 80%",
+    "Alerts at 50%, deletes at 80%": "Avisa al 50%, borra al 80%",
     "Joined within (days, 0 = everyone)": "Se unió hace menos de (días, 0 = todos)",
     "Invite links": "Enlaces de invitación",
     "Deletes Discord server invites.": "Borra invitaciones a servidores de Discord.",
@@ -175,7 +175,7 @@
       action: (s) => (s.moderation_scam_images_enforce.value ? "Deletes, times out across channels" : "Alerts staff"),
       params: [["moderation_scam_images_enforce", "Delete matches (off = alert only)"], ["moderation_scam_image_distance", "Match distance (lower = stricter)"]] },
     { id: "scam_image_ai", name: "Scam screenshots (AI)", desc: "Haiku reads unknown images from newer members, and anyone's posts with 2+ images and little text or reposted in another channel.",
-      flag: "moderation_scam_image_ai_enabled", ownAction: true, action: "Alerts at 70%, deletes at 80%",
+      flag: "moderation_scam_image_ai_enabled", ownAction: true, action: "Alerts at 50%, deletes at 80%",
       params: [["moderation_scam_image_ai_member_days", "Joined within (days, 0 = everyone)"]] },
     { id: "discord_invite", name: "Invite links", desc: "Deletes Discord server invites.", action: DELETES, flag: "moderation_block_discord_invites", warns: true, params: [] },
     { id: "suspicious_shortener", name: "Link shorteners", desc: "Alerts staff about shortened links (bit.ly and similar).", action: "Alerts staff", params: [] },

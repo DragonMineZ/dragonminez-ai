@@ -598,7 +598,8 @@ class Settings:
     moderation_scam_image_distance: int = 6
     # Images no known hash matched are read by ai_vision_model: those of members who joined within this many days
     # (0 = everyone), plus anyone's scam-shaped posts (2+ images with little text, or images reposted in another
-    # channel). 70%+ sure alerts staff, 80%+ deletes and learns, and a scam posted in 2+ channels also times out.
+    # channel) and any files added by an edit. 50%+ sure alerts staff, 80%+ deletes and learns, and a scam posted in
+    # 2+ channels also times out.
     moderation_scam_image_ai_enabled: bool = True
     moderation_scam_image_ai_member_days: int = 14
     # Weekly digest, Mondays; empty channel = the text channel named staff-general.

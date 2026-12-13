@@ -421,6 +421,20 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
             reposted = self._message(joined_days_ago=900, images=1, content="check this out")
             self.assertEqual(len(self._cog()._scam_ai_targets(reposted, frozenset(), spread=2)), 1)
 
+    def test_files_added_by_an_edit_are_read_whoever_posted_them(self) -> None:
+        quiet = self._message(joined_days_ago=900, images=1, content="look at my new base, took me three whole days")
+        with patch("bulmaai.services.ai_budget.is_paused", return_value=False):
+            self.assertEqual(self._cog()._scam_ai_targets(quiet, frozenset()), [])
+            self.assertEqual(len(self._cog()._scam_ai_targets(quiet, frozenset(), edit_files=True)), 1)
+            capped = self._cog()
+            picks = [capped._scam_ai_targets(quiet, frozenset(), edit_files=True) for _ in range(4)]
+            self.assertEqual(sum(bool(pick) for pick in picks), 3)
+            self.assertEqual(self._cog()._scam_ai_targets(quiet, frozenset({"scam_image_ai"}), edit_files=True), [])
+            off = self._cog(moderation_scam_image_ai_enabled=False)
+            self.assertEqual(off._scam_ai_targets(quiet, frozenset(), edit_files=True), [])
+        with patch("bulmaai.services.ai_budget.is_paused", return_value=True):
+            self.assertEqual(self._cog()._scam_ai_targets(quiet, frozenset(), edit_files=True), [])
+
     def test_forwarded_images_are_read(self) -> None:
         message = self._message(joined_days_ago=1, images=0)
         message.snapshots = [SimpleNamespace(message=SimpleNamespace(content="", attachments=[FakeAttachment()]))]
@@ -513,6 +527,17 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([call.args[0] for call in message.add_reaction.await_args_list], ["🗑️", "✅"])
         cog._auto_learn.assert_not_awaited()
 
+    async def test_a_near_miss_read_alerts_staff_to_review_and_teach(self) -> None:
+        cog, message, incident = await self._check(0.5)
+
+        decision = cog._apply_decision.await_args.args[1]
+        self.assertEqual(decision.action, ModerationAction.ALERT)
+        self.assertEqual(decision.reason, "scam_image_ai")
+        self.assertIn("50% sure", decision.details)
+        cog._add_image_hashes.assert_awaited_once_with(incident, (0xF0F0,))
+        self.assertEqual([call.args[0] for call in message.add_reaction.await_args_list], ["🗑️", "✅"])
+        cog._auto_learn.assert_not_awaited()
+
     async def test_sure_scam_is_deleted_and_learned_without_reactions(self) -> None:
         cog, message, incident = await self._check(0.8)
 
@@ -525,7 +550,7 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
         from bulmaai.services.scam_images import AiRead
 
         for read in (
-            AiRead(scam=True, kind="giveaway", confidence=0.5, text="free"),
+            AiRead(scam=True, kind="giveaway", confidence=0.49, text="free"),
             AiRead(scam=False, kind="none", confidence=0.95, text=""),
             None,
         ):
@@ -669,9 +694,31 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
 
         self.cog._scam_ai_targets.assert_called_once()
+        self.assertTrue(self.cog._scam_ai_targets.call_args.kwargs["edit_files"])
         self.cog._scam_ai_check.assert_awaited_once()
         self.assertEqual(self.cog._scam_ai_check.await_args.kwargs["spread"], 1)
         after.delete.assert_not_awaited()
+
+    async def test_an_edit_adding_one_unknown_image_is_read_by_the_ai_but_the_same_new_post_is_not(self) -> None:
+        settings = self.cog.bot.settings
+        settings.moderation_scam_image_ai_enabled, settings.moderation_scam_image_ai_member_days = True, 14
+        self.cog._scam_ai_reads, self.cog._scam_ai_check = {}, AsyncMock()
+        text = "totally normal message about my new base and how it took me three whole days"
+        posted, edited = self.post(1, 10, 2048), self.post(2, 10, 3072)
+        posted.content = edited.content = text
+
+        with (
+            patch("bulmaai.services.scam_images.match_any", return_value=None),
+            patch("bulmaai.services.ai_budget.is_paused", return_value=False),
+        ):
+            await self.inspect(posted)
+            await asyncio.sleep(0)
+            self.cog._scam_ai_check.assert_not_awaited()
+            await self.inspect(self.edit(edited, before=None))
+            await asyncio.sleep(0)
+
+        self.cog._scam_ai_check.assert_awaited_once()
+        self.assertEqual(self.cog._scam_ai_check.await_args.args[0], edited)
 
     async def test_a_typo_fix_on_an_image_message_is_not_checked_as_a_new_post(self) -> None:
         self.cog._scam_ai_targets = MagicMock(return_value=["image"])

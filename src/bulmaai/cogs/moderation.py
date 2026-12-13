@@ -59,7 +59,7 @@ LOG_UPDATE_DEBOUNCE_SECONDS = 5
 IMAGE_BURST_CONFIRM_SECONDS = 8
 IMAGE_BURST_REASON = "image burst"
 SCAM_AI_REASON = "scam_image_ai"
-SCAM_AI_MIN_CONFIDENCE = 0.7  # flagged: alert + 🗑️/✅ reactions for staff
+SCAM_AI_MIN_CONFIDENCE = 0.5  # flagged: alert + 🗑️/✅ reactions for staff, so near-misses get reviewed and taught
 SCAM_AI_AUTO_CONFIDENCE = 0.8  # deleted and learned straight away
 # ponytail: in-memory cap on AI image reads per member, so one flood can't drain the AI budget.
 SCAM_AI_PER_USER = 3
@@ -1080,16 +1080,19 @@ class ModerationCog(ReloadableCog):
             if incident is not None:
                 await self._add_image_hashes(incident, (scam_hash_value,))
         elif fresh and decision.action is ModerationAction.ALLOW:
-            attachments = self._scam_ai_targets(message, off, spread=spread)
+            attachments = self._scam_ai_targets(message, off, spread=spread, edit_files=new_files)
             if attachments:
                 task = asyncio.create_task(self._scam_ai_check(message, attachments, spread=spread))
                 self._scam_ai_tasks.add(task)
                 task.add_done_callback(self._scam_ai_tasks.discard)
 
-    def _scam_ai_targets(self, message: discord.Message, off: frozenset[str], *, spread: int = 0) -> list:
+    def _scam_ai_targets(
+        self, message: discord.Message, off: frozenset[str], *, spread: int = 0, edit_files: bool = False
+    ) -> list:
         """The images (up to scam_images.AI_MAX_IMAGES) to have the AI read in one call, within the per-member cap:
-        a newer member's, or anyone's when the post is scam-shaped (2+ images with little text) or its images were
-        already posted in another channel. Hijacked accounts are established members, so join age alone misses them."""
+        a newer member's, or anyone's when the post is scam-shaped (2+ images with little text), its images were
+        already posted in another channel, or files were added by an edit (the Discord client can't do that, so it
+        is the hijacked-account trick). Hijacked accounts are established members, so join age alone misses them."""
         settings = self._settings()
         if not settings.moderation_scam_image_ai_enabled or SCAM_AI_REASON in off or ai_budget.is_paused(settings):
             return []
@@ -1101,6 +1104,7 @@ class ModerationCog(ReloadableCog):
         newcomer = days <= 0 or (joined is not None and discord.utils.utcnow() - joined <= timedelta(days=days))
         if not (
             newcomer
+            or edit_files
             or spread >= SCAM_SPRAY_CHANNELS
             or scam_shaped(len(attachments), full_content(message))
         ):

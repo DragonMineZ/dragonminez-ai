@@ -5,6 +5,7 @@ from bulmaai.utils.dmzdebug_parser import (
     as_bool,
     as_number,
     detect_format,
+    dmz_group,
     looks_like_dmzdebug,
     parse_debug,
     ticks_to_seconds,
@@ -206,7 +207,159 @@ JSON_DUMP = json.dumps(
 )
 
 
+# A 3.0 `/dmz report all` file (dmzdebug/Goku.json), shaped like the mod's DebugReport.build: Gson pretty-printing,
+# flat top-level facts, `derived`, and `groups` holding each data group's codec output. The codecs leave out keys at
+# their default (DmzDataGroups javadoc), so groups are sparse; `party_runtime` is Codec.unit and always `{}`. ALL also
+# writes other namespaces' groups (`myaddon:mana`), which the card must not render.
+REPORT_30 = json.dumps(
+    {
+        "schemaVersion": 1,
+        "mod": "dragonminez",
+        "modVersion": "3.0.0-alpha.1",
+        "loader": "NEOFORGE",
+        "player": "Goku",
+        "uuid": "4f3a2b1c-0d9e-4f8a-9b7c-6d5e4f3a2b1c",
+        "scope": "all",
+        "gameTime": 184230,
+        "dimension": "minecraft:overworld",
+        "derived": {
+            "health": 18.5,
+            "maxHealth": 40.0,
+            "level": 42,
+            "battlePower": 1234567.0,
+            "maxEnergy": 1000.0,
+            "maxStamina": 500.0,
+        },
+        "groups": {
+            "dragonminez:stats": {"str": 500, "res": 300, "vit": 100, "pwr": 600, "ene": 400, "attribute_points": 12},
+            "dragonminez:wallet": {"zeni": 15000},
+            "dragonminez:progression": {
+                "release_max": 50,
+                "alignment": 80,
+                "difficulty": "heaven_or_hell",
+                "visited_dimensions": ["minecraft:overworld"],
+                "death_count": 3,
+            },
+            "dragonminez:identity": {
+                "race": "dragonminez:saiyan",
+                "gender": "male",
+                "class": "dragonminez:warrior",
+                "body_type": 1,
+                "colors": {"body": ["#FFD3C9", "#572117"], "hair": "#1A1A1A"},
+                "hair_id": 2,
+            },
+            "dragonminez:forms": {
+                "owned": ["dragonminez:saiyan/ssgrades/supersaiyan", "dragonminez:saiyan/ssgrades/supersaiyan_grade_2"],
+                "active": "dragonminez:saiyan/ssgrades/supersaiyan",
+                "selected": "dragonminez:saiyan/ssgrades/supersaiyan_grade_2",
+                "stack_selected": "dragonminez:kaioken/x2",
+                "masteries": {"dragonminez:saiyan/ssgrades/supersaiyan": 25.0},
+                "used_before": ["dragonminez:saiyan/ssgrades/supersaiyan"],
+            },
+            "dragonminez:skills": {
+                "levels": {"dragonminez:fly": 3, "dragonminez:kicontrol": 5, "dragonminez:jump": 1},
+                "xp": {"dragonminez:fly": 1200},
+                "active": ["dragonminez:fly"],
+            },
+            "dragonminez:techniques": {
+                "unlocked": {
+                    "dragonminez:kamehameha": {"kind": "ki", "name": "Kamehameha", "experience": 40, "cooldown_ticks": 100},
+                    "dragonminez:dragon_rush": {"kind": "rush", "name": "Dragon Rush"},
+                },
+                "slots": ["dragonminez:kamehameha", "", "dragonminez:dragon_rush", "", "", "", "", ""],
+            },
+            "dragonminez:resources": {"energy": 250.0, "stamina": 120.0, "release": 50, "action_charge": 3},
+            "dragonminez:cooldowns": {"map": {"dragonminez:senzu": 200, "dragonminez:zenkai": 40}},
+            "dragonminez:effects": {
+                "named": [
+                    {"id": "dragonminez:poison", "power": 2.0, "duration": 200},
+                    {"id": "dragonminez:majin_mark", "duration": -1},
+                ],
+                "secondary": [{"stat": "str", "factor": 1.5, "duration": 600}],
+            },
+            "dragonminez:bonuses": {"by_stat": {"str": [{"name": "zenkai", "op": "+", "value": 50.0, "apply_multipliers": True}]}},
+            "dragonminez:racial": {},
+            "dragonminez:growth": {},
+            "dragonminez:fusion": {},
+            "dragonminez:progress_ledger": {},
+            "dragonminez:session": {"charging_ki": True, "flying": True},
+            "dragonminez:afterlife": {},
+            "dragonminez:quest_log": {
+                "entries": [
+                    {"quest": "dragonminez:saiyan_saga/raditz", "status": "completed", "objectives": [1], "required": [1],
+                     "claimed": [0], "completions": 1, "accepted_tick": 1200},
+                    {"quest": "dragonminez:saiyan_saga/nappa", "status": "active", "objectives": [4, 0], "required": [10, 1],
+                     "accepted_tick": 150000},
+                    {"quest": "dragonminez:side/lost_cat", "status": "failed", "objectives": [0], "required": [1], "failures": 1},
+                ],
+                "tracked": "dragonminez:saiyan_saga/nappa",
+            },
+            "dragonminez:party_runtime": {},
+            "myaddon:mana": {"mana": 9001, "secret_note": "addon only"},
+        },
+    },
+    indent=2,
+)
+
+
+# `/dmz report stats Vegeta`: only dragonminez groups of the STATS set, `gravity_state` missing (its module didn't
+# register it) and `consumables` written as the error object DebugReport.encode makes when the codec fails.
+REPORT_30_STATS = json.dumps(
+    {
+        "schemaVersion": 1,
+        "mod": "dragonminez",
+        "modVersion": "3.0.0-alpha.1",
+        "loader": "FABRIC",
+        "player": "Vegeta",
+        "uuid": "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d",
+        "scope": "stats",
+        "gameTime": 5120,
+        "dimension": "dragonminez:kami_lookout",
+        "derived": {"health": 20.0, "maxHealth": 20.0, "level": 3, "battlePower": 950.0, "maxEnergy": 120.0, "maxStamina": 80.0},
+        "groups": {
+            "dragonminez:stats": {"str": 5, "attribute_points": 2},
+            "dragonminez:wallet": {},
+            "dragonminez:progression": {},
+            "dragonminez:resources": {"energy": 120.0},
+            "dragonminez:cooldowns": {},
+            "dragonminez:effects": {},
+            "dragonminez:bonuses": {},
+            "dragonminez:growth": {},
+            "dragonminez:derived_attributes": {},
+            "dragonminez:regeneration": {},
+            "dragonminez:consumables": {
+                "error": "Unknown registry key in ResourceKey[minecraft:root / minecraft:item]: dragonminez:old_capsule"
+            },
+            "dragonminez:item_stat_accessories": {},
+            "dragonminez:z_soul_state": {},
+            "dragonminez:z_soul_capacity": {},
+        },
+    },
+    indent=2,
+)
+
+
+def report_30(**changes) -> str:
+    """A minimal 3.0 report (the shape that crashed the 2.x JSON parser: `mod` is a string)."""
+    obj = {
+        "schemaVersion": 1, "mod": "dragonminez", "modVersion": "3.0.0-alpha.1", "loader": "NEOFORGE",
+        "player": "Bob", "uuid": "u-1", "scope": "all", "gameTime": 1, "dimension": "minecraft:overworld",
+        "derived": {"health": 20.0, "maxHealth": 20.0}, "groups": {},
+    }
+    obj.update(changes)
+    return json.dumps(obj, indent=2)
+
+
 class DetectionTests(unittest.TestCase):
+    def test_detects_30_report_as_json(self):
+        self.assertEqual(detect_format(REPORT_30), "json")
+        self.assertTrue(looks_like_dmzdebug(REPORT_30))
+        self.assertTrue(looks_like_dmzdebug(REPORT_30_STATS))
+
+    def test_random_json_with_groups_is_still_ignored(self):
+        self.assertFalse(looks_like_dmzdebug('{"groups": {}, "mod": "dragonminez"}'))
+        self.assertIsNone(detect_format('{"groups": {}, "mod": "dragonminez"}'))
+
     def test_detects_text_format(self):
         self.assertEqual(detect_format(TEXT_DUMP), "text")
         self.assertTrue(looks_like_dmzdebug(TEXT_DUMP))
@@ -379,6 +532,127 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertEqual(obj["quest_id"], "saiyan_saga:3")
         self.assertEqual(obj["objectives"], [("0", 4, 10), ("1", 0, 1)])
         self.assertEqual(obj["unclaimed"], ["0"])
+
+
+class Report30ParserTests(unittest.TestCase):
+    def setUp(self):
+        self.report = parse_debug(REPORT_30)
+
+    def test_minimal_30_report_parses_instead_of_crashing(self):
+        report = parse_debug(report_30())
+        self.assertEqual((report.fmt, report.generation), ("json", 3))
+        self.assertEqual(report.player_name, "Bob")
+        self.assertEqual(report.groups, {})
+
+    def test_metadata(self):
+        r = self.report
+        self.assertEqual((r.fmt, r.generation, r.schema_version), ("json", 3, 1))
+        self.assertEqual((r.mod_version, r.loader), ("3.0.0-alpha.1", "NEOFORGE"))
+        self.assertIsNone(r.mc_version)
+        self.assertIsNone(r.forge_version)
+        self.assertEqual((r.player_name, r.player_uuid), ("Goku", "4f3a2b1c-0d9e-4f8a-9b7c-6d5e4f3a2b1c"))
+        self.assertEqual((r.scope, r.game_time, r.dimension), ("all", 184230, "minecraft:overworld"))
+        self.assertEqual(r.derived["battlePower"], 1234567.0)
+        self.assertEqual(r.sections, {})
+        self.assertIsNone(r.party)
+        self.assertEqual(r.warnings, [])
+
+    def test_groups_by_id(self):
+        self.assertEqual(dmz_group(self.report, "stats")["attribute_points"], 12)
+        self.assertEqual(dmz_group(self.report, "party_runtime"), {})
+        self.assertIsNone(dmz_group(self.report, "gravity_state"))
+        self.assertIn("myaddon:mana", self.report.groups)
+
+    def test_error_group_is_not_read_as_data(self):
+        report = parse_debug(REPORT_30_STATS)
+        self.assertIn("error", report.groups["dragonminez:consumables"])
+        self.assertIsNone(dmz_group(report, "consumables"))
+
+    def test_quest_log_maps_to_the_quests_summary(self):
+        quests = self.report.quests
+        self.assertEqual(quests["tracked"], "dragonminez:saiyan_saga/nappa")
+        self.assertEqual(quests["completed"], ["dragonminez:saiyan_saga/raditz"])
+        self.assertEqual(quests["in_progress"], ["dragonminez:saiyan_saga/nappa"])
+        self.assertEqual(quests["failed"], ["dragonminez:side/lost_cat"])
+
+    def test_no_quest_log_leaves_quests_empty(self):
+        self.assertIsNone(parse_debug(REPORT_30_STATS).quests)
+
+    def test_newer_schema_warns(self):
+        report = parse_debug(report_30(schemaVersion=2))
+        self.assertTrue(any("newer than supported" in w for w in report.warnings))
+
+    def test_odd_types_are_harmless(self):
+        report = parse_debug(report_30(player=7, derived="x", groups={"dragonminez:quest_log": {"entries": "x"}}))
+        self.assertIsNone(report.player_name)
+        self.assertIsNone(report.derived)
+        self.assertEqual(report.quests["completed"], [])
+
+    def test_2x_shapes_stay_generation_2(self):
+        self.assertEqual(parse_debug(JSON_DUMP).generation, 2)
+        self.assertEqual(parse_debug(TEXT_DUMP).generation, 2)
+        self.assertEqual(parse_debug(JSON_DUMP).mc_version, "1.20.1")
+
+
+class Diagnostics30Tests(unittest.TestCase):
+    def test_full_report_has_no_warnings(self):
+        report = parse_debug(REPORT_30)
+        self.assertEqual(diag.collect_warnings(report), [])
+        self.assertEqual(diag.detect_party_desync(report), [])
+
+    def test_scope_missing_group_and_error_group(self):
+        warnings = diag.collect_warnings(parse_debug(REPORT_30_STATS))
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("`dragonminez:consumables` could not be encoded", warnings[0])
+        self.assertIn("dragonminez:old_capsule", warnings[0])
+        self.assertEqual(warnings[1], "Scope `stats` should include but is missing: `dragonminez:gravity_state`")
+
+    def test_scope_lists_match_the_mod(self):
+        self.assertNotIn("all", diag.REPORT_SCOPE_GROUPS)
+        self.assertEqual(len(diag.REPORT_SCOPE_GROUPS["stats"]), 15)
+        self.assertEqual(len(diag.REPORT_SCOPE_GROUPS["character"]), 13)
+        self.assertEqual(len(diag.REPORT_SCOPE_GROUPS["techniques"]), 5)
+        self.assertEqual(len(diag.REPORT_SCOPE_GROUPS["quests"]), 12)
+
+    def test_character_scope_report_without_its_groups(self):
+        warnings = diag.collect_warnings(parse_debug(report_30(scope="character")))
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("`dragonminez:identity`", warnings[0])
+        self.assertIn("`dragonminez:fusion_state`", warnings[0])
+
+    def test_dead_spirit_and_no_character(self):
+        report = parse_debug(report_30(
+            derived={"health": 0.0, "maxHealth": 20.0},
+            groups={"dragonminez:identity": {"gender": "male"}, "dragonminez:afterlife": {"alive": False}},
+        ))
+        warnings = diag.collect_warnings(report)
+        self.assertIn("Player is dead (health 0).", warnings)
+        self.assertIn("Player is dead (`afterlife` alive: false), a spirit.", warnings)
+        self.assertTrue(any("No character yet" in w for w in warnings))
+
+    def test_error_text_cannot_break_out_of_its_code_span(self):
+        report = parse_debug(report_30(groups={"x:y": {"error": "bad `value` " + "z" * 300}}))
+        warning = diag.collect_warnings(report)[0]
+        self.assertEqual(warning.count("`"), 4)
+        self.assertLess(len(warning), 260)
+
+    def test_cooldowns_from_the_cooldowns_group(self):
+        cds = dict(diag.summarize_cooldowns(parse_debug(REPORT_30)))
+        self.assertEqual(cds, {"dragonminez:senzu": 10.0, "dragonminez:zenkai": 2.0})
+
+    def test_tracked_quest_objectives_from_quest_log(self):
+        obj = diag.tracked_quest_objectives(parse_debug(REPORT_30))
+        self.assertEqual(obj["quest_id"], "dragonminez:saiyan_saga/nappa")
+        self.assertEqual(obj["status"], "active")
+        self.assertEqual(obj["objectives"], [("0", 4, 10), ("1", 0, 1)])
+        self.assertEqual(obj["unclaimed"], [])
+
+    def test_untracked_falls_back_to_the_first_active_quest(self):
+        report = parse_debug(report_30(groups={"dragonminez:quest_log": {"entries": [
+            {"quest": "a", "status": "completed", "objectives": [1], "required": [1]},
+            {"quest": "b", "status": "active", "objectives": [2], "required": [5]},
+        ]}}))
+        self.assertEqual(diag.tracked_quest_objectives(report)["objectives"], [("0", 2, 5)])
 
 
 class ValueHelperTests(unittest.TestCase):

@@ -104,6 +104,12 @@ class RedactAndRenderTests(unittest.TestCase):
         self.assertNotIn("</code> sections</a>", page)
         self.assertIn('<i class="k">online</i>": <i class="v on">true</i>', page)
 
+    def test_json_dmzdebug_page_of_a_30_report_lists_its_groups(self):
+        dump = json.dumps({"schemaVersion": 1, "mod": "dragonminez", "groups": {"dragonminez:stats": {"str": 5}}}, indent=2)
+        page = log_pages.render(dump, title="Goku.json", kind="dmzdebug")
+        self.assertIn("</code> dragonminez:stats</a>", page)
+        self.assertNotIn("</code> groups</a>", page)
+
 
 class StorageTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):

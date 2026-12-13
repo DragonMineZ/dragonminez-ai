@@ -1,10 +1,16 @@
-"""Parser for ``/dmzdebug`` player-state dumps produced by DragonMineZ.
+"""Parser for DragonMineZ player-state dumps: 2.x ``/dmzdebug`` and 3.0 ``/dmz report``.
 
-The mod's ``DebugCommand`` writes a single UTF-8 file (``<player>.log``) that is a
+The 2.x mod's ``DebugCommand`` writes a single UTF-8 file (``<player>.log``) that is a
 pretty-printed NBT dump with a couple of hand-written free-text sections (Party,
 Quests). A newer machine-readable JSON emission is the *preferred* contract; this
 module auto-detects which format a file is and parses either into a common
 :class:`DebugReport`.
+
+3.0's ``/dmz report [scope] [player]`` writes ``dmzdebug/<player>.json``: also JSON with
+``schemaVersion`` 1, but ``mod`` is the mod id string and the player data sits under
+``groups`` (``"<namespace>:<path>"`` to the data group's codec output, or ``{"error": ...}``
+when the codec could not encode it). It is told apart from the 2.x JSON by that shape
+and parsed into the same :class:`DebugReport` with ``generation`` 3.
 
 Reference: ``AI/dmzdebug-discord-parsing.md`` (sections 3–6). The text format erases
 type information (every NBT leaf is stringified), so numeric/boolean interpretation
@@ -44,6 +50,7 @@ class DebugReport:
     """Normalised view of a dmzdebug dump, independent of source format."""
 
     fmt: str = "text"  # "text" | "json"
+    generation: int = 2  # 2 = 2.x /dmzdebug dump, 3 = 3.0 /dmz report
     schema_version: int | None = None
     generated_at: str | None = None
 
@@ -57,12 +64,17 @@ class DebugReport:
     mc_version: str | None = None
     forge_version: str | None = None
     dedicated: bool | None = None
+    loader: str | None = None  # 3.0 only (FABRIC / NEOFORGE); 3.0 has no mc/forge fields
+    game_time: int | None = None  # 3.0 only, in ticks
 
     scope: str | None = None
     derived: dict[str, Any] | None = None
 
     # NBT sections (text: nested dict/list of raw strings; json: typed values).
     sections: dict[str, Any] = field(default_factory=dict)
+
+    # 3.0 data groups by id ("dragonminez:stats"), each the group's codec output or {"error": message}.
+    groups: dict[str, Any] = field(default_factory=dict)
 
     # Hand-written sections (text format only).
     party: dict[str, Any] | None = None
@@ -78,7 +90,7 @@ def looks_like_dmzdebug(text: str) -> bool:
     head = text.lstrip()[:4000]
     if _HEADER_BANNER in head[:200]:
         return True
-    # JSON dump: a top-level object with a schemaVersion is our contract.
+    # JSON dump (2.x /dmzdebug and 3.0 /dmz report): a top-level object with a schemaVersion is our contract.
     if head.startswith("{"):
         try:
             obj = json.loads(text)
@@ -119,8 +131,16 @@ def parse_debug(text: str) -> DebugReport:
 SUPPORTED_SCHEMA_VERSION = 1
 
 
+def _is_report_30(obj: Any) -> bool:
+    """3.0's /dmz report: ``mod`` is the mod id string and the data sits under ``groups``; 2.x has ``mod`` as an
+    object (``version``/``mc``/``forge``) and ``sections``. Both carry ``schemaVersion`` 1, so it can't decide."""
+    return isinstance(obj, dict) and (isinstance(obj.get("groups"), dict) or isinstance(obj.get("mod"), str))
+
+
 def _parse_json(text: str) -> DebugReport:
     obj = json.loads(text)
+    if _is_report_30(obj):
+        return _parse_report_30(obj)
     report = DebugReport(fmt="json")
 
     report.schema_version = _as_int(obj.get("schemaVersion"))
@@ -174,13 +194,76 @@ def _parse_json(text: str) -> DebugReport:
             "failed": _str_list(quests.get("failed")),
         }
 
+    _warn_newer_schema(report)
+    return report
+
+
+def _warn_newer_schema(report: DebugReport) -> None:
     if report.schema_version is not None and report.schema_version > SUPPORTED_SCHEMA_VERSION:
         report.warnings.append(
             f"schemaVersion {report.schema_version} is newer than supported "
             f"({SUPPORTED_SCHEMA_VERSION}); some fields may render generically."
         )
 
+
+def _parse_report_30(obj: dict[str, Any]) -> DebugReport:
+    """3.0 ``/dmz report`` (``DebugReport.build`` in the mod): flat top-level facts, ``derived`` and ``groups``."""
+    report = DebugReport(fmt="json", generation=3)
+    report.schema_version = _as_int(obj.get("schemaVersion"))
+    report.mod_version = _str_or_none(obj.get("modVersion"))
+    report.loader = _str_or_none(obj.get("loader"))
+    report.player_name = _str_or_none(obj.get("player"))
+    report.player_uuid = _str_or_none(obj.get("uuid"))
+    report.scope = _str_or_none(obj.get("scope"))
+    report.game_time = _as_int(obj.get("gameTime"))
+    report.dimension = _str_or_none(obj.get("dimension"))
+    derived = obj.get("derived")
+    if isinstance(derived, dict):
+        report.derived = derived
+    groups = obj.get("groups")
+    if isinstance(groups, dict):
+        report.groups = groups
+
+    # The quest_log group mapped to the same summary shape as the 2.x Quests section.
+    quest_log = dmz_group(report, "quest_log")
+    if quest_log is not None:
+        by_status: dict[str, list[str]] = {"completed": [], "active": [], "failed": []}
+        for entry in quest_entries_30(report):
+            by_status.get(str(entry.get("status", "")).lower(), []).append(str(entry.get("quest")))
+        tracked = quest_log.get("tracked")
+        report.quests = {
+            "tracked": tracked if isinstance(tracked, str) else None,
+            "last_completed": None,
+            "completed": by_status["completed"],
+            "in_progress": by_status["active"],
+            "failed": by_status["failed"],
+        }
+
+    _warn_newer_schema(report)
     return report
+
+
+def group_error(value: Any) -> str | None:
+    """The message of a 3.0 group the mod could not encode (``{"error": message}``), else None."""
+    if isinstance(value, dict) and set(value) == {"error"}:
+        return str(value["error"])
+    return None
+
+
+def dmz_group(report: DebugReport, path: str) -> dict[str, Any] | None:
+    """The ``dragonminez:<path>`` group of a 3.0 report, None when it is missing, not an object or an error.
+    Keys equal to their default are left out by the mod's codecs, so read them with a default."""
+    value = report.groups.get(f"dragonminez:{path}")
+    if not isinstance(value, dict) or group_error(value) is not None:
+        return None
+    return value
+
+
+def quest_entries_30(report: DebugReport) -> list[dict[str, Any]]:
+    """The entries of a 3.0 ``quest_log`` group: ``{quest, status (active/completed/failed), objectives, required,
+    claimed, ...}``, one per started quest."""
+    entries = (dmz_group(report, "quest_log") or {}).get("entries")
+    return [e for e in entries if isinstance(e, dict)] if isinstance(entries, list) else []
 
 
 def _json_party_side(side: Any) -> dict[str, Any]:
@@ -522,6 +605,10 @@ def _as_int(value: Any) -> int | None:
         return int(value)
     except (TypeError, ValueError):
         return None
+
+
+def _str_or_none(value: Any) -> str | None:
+    return value if isinstance(value, str) and value else None
 
 
 # ── Typed accessors for renderers (bridge text/json) ─────────────────────────

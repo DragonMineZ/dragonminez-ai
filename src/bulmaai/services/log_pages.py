@@ -123,7 +123,7 @@ def _debug_rows(lines: list[str]) -> list[str]:
 
 
 def _json_marks(lines: list[str]) -> list[tuple[int, str]]:
-    """Top-level blocks of a pretty-printed JSON dump, with "sections" swapped for the sections inside it."""
+    """Top-level blocks of a pretty-printed JSON dump, with "sections" (2.x) or "groups" (3.0) swapped for what is inside."""
     marks: list[tuple[int, str]] = []
     in_sections = False
     for number, line in enumerate(lines, 1):
@@ -132,7 +132,7 @@ def _json_marks(lines: list[str]) -> list[tuple[int, str]]:
             continue
         depth = len(match.group(1))
         if depth == 2:
-            in_sections = match.group(2) == "sections"
+            in_sections = match.group(2) in ("sections", "groups")
             if not in_sections:
                 marks.append((number, match.group(2)))
         elif depth == 4 and in_sections:

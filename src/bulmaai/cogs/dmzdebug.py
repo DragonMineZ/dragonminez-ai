@@ -1,9 +1,10 @@
-"""Auto-parses ``/dmzdebug`` player-state dumps uploaded to Discord.
+"""Auto-parses DragonMineZ player-state dumps uploaded to Discord: 2.x ``/dmzdebug`` and 3.0 ``/dmz report``.
 
-A dev runs ``/dmzdebug`` in-game, grabs ``<player>.log`` (or the JSON sidecar) and
+A dev runs ``/dmzdebug`` (2.x) in-game and grabs ``<player>.log`` (or the JSON sidecar),
+or ``/dmz report [scope] [player]`` (3.0) and grabs ``dmzdebug/<player>.json``, and
 uploads it here. This cog detects such a file *by content* (not extension), parses
 it (:mod:`bulmaai.utils.dmzdebug_parser`) and replies with a compact diagnostic
-card: core stats, form, active modifiers, quest progress, and — most usefully — a
+card: core stats, form, active modifiers, quest progress, and — for 2.x — a
 party client-vs-server desync detector (see ``AI/dmzdebug-discord-parsing.md`` §7).
 """
 
@@ -22,6 +23,7 @@ from bulmaai.utils.dmzdebug_parser import (
     as_bool,
     as_number,
     detect_format,
+    dmz_group,
     looks_like_dmzdebug,
     parse_debug,
 )
@@ -71,6 +73,22 @@ _RESOURCE_FIELDS: tuple[tuple[str, str], ...] = (
     ("PendingAttributePoints", "Free attr pts"),
     ("TrainingPointsD", "TP"),
     ("DeathCount", "Deaths"),
+)
+
+# 3.0 /dmz report: the five base stats of the stats group, named as in the mod's en_us.json (stat.dragonminez.*).
+_STATS_30: tuple[tuple[str, str], ...] = (
+    ("str", "Strength"), ("res", "Resistance"), ("vit", "Vitality"), ("pwr", "Ki Power"), ("ene", "Energy"),
+)
+
+# 3.0 flags worth surfacing when set: (group path, key, label). Ticks count as set while above 0.
+_STATE_FLAGS_30: tuple[tuple[str, str, str], ...] = (
+    ("session", "charging_ki", "Charging Ki"),
+    ("session", "flying", "Flying"),
+    ("session", "stun_ticks", "Stunned"),
+    ("session", "knockdown_ticks", "Knocked down"),
+    ("session", "match_frozen", "Match frozen"),
+    ("progression", "android_upgraded", "Android upgraded"),
+    ("resources", "friendly_fist", "Friendly fist"),
 )
 
 
@@ -138,7 +156,7 @@ def build_card(
     name = discord.utils.escape_markdown(defang(_truncate(report.player_name or "Unknown player", 80)))
     title = f"## 🐉 {name}\n{_identity(report)}"
     footer = f"-# 📄 {discord.utils.escape_markdown(_truncate(filename, 100))} · DMZ debug dump"
-    groups = [
+    groups = _groups_30(report, warnings) if report.generation == 3 else [
         [_warnings(warnings)],
         [_core_stats(report), _resources(report), _state(report), _form(report)],
         [_skills(report), _modifiers(report), _techniques(report)],
@@ -155,6 +173,10 @@ def build_card(
 
 def summary_for_ai(report: DebugReport) -> str:
     """The card's sections as plain text for the support AI; the raw dump never goes to the model."""
+    if report.generation == 3:
+        parts = [f"DragonMineZ 3.0 /dmz report of player {report.player_name or 'unknown'}", _identity(report)]
+        parts += [part for group in _groups_30(report, diag.collect_warnings(report)) for part in group]
+        return trim("\n".join(part for part in parts if part), 2000)
     parts = [
         f"/dmzdebug dump of player {report.player_name or 'unknown'}",
         _identity(report),
@@ -178,6 +200,11 @@ def _identity(report: DebugReport) -> str:
         bits = [str(b) for b in (race, klass, gender) if b]
         if bits:
             lines.append("🧬 " + " · ".join(f"`{b}`" for b in bits))
+    if report.generation == 3:
+        identity = dmz_group(report, "identity") or {}
+        bits = [_short(b) for b in (identity.get("race"), identity.get("class"), identity.get("gender")) if b]
+        if bits:
+            lines.append("🧬 " + " · ".join(f"`{b}`" for b in bits))
 
     if report.player_uuid:
         lines.append(f"🆔 `{report.player_uuid}`")
@@ -185,6 +212,8 @@ def _identity(report: DebugReport) -> str:
         meta = []
         if report.mod_version:
             meta.append(f"mod `{report.mod_version}`")
+        if report.loader:
+            meta.append(f"loader `{report.loader}`")
         if report.mc_version:
             meta.append(f"MC `{report.mc_version}`")
         if report.forge_version:
@@ -450,10 +479,177 @@ def _warnings(warnings: list[str]) -> str | None:
     return _section("🚨 Warnings", _truncate(text, 1024))
 
 
+# ── 3.0 /dmz report blocks (data groups; keys at their default are left out by the mod) ──
+
+def _groups_30(report: DebugReport, warnings: list[str]) -> list[list[str | None]]:
+    """The card's blocks for a 3.0 report; groups with no block here are only on the web page. 3.0 has no party view."""
+    return [
+        [_warnings(warnings)],
+        [_stats_30(report), _resources_30(report), _state_30(report), _forms_30(report)],
+        [_skills_30(report), _modifiers_30(report), _techniques_30(report)],
+        [_quests(report)],
+    ]
+
+
+def _short(resource_id) -> str:
+    """A 3.0 id without the mod's own namespace (``dragonminez:fly`` → ``fly``); addon ids keep theirs."""
+    return str(resource_id).removeprefix("dragonminez:")
+
+
+def _stats_30(report: DebugReport) -> str | None:
+    stats = dmz_group(report, "stats")
+    lines: list[str] = []
+    if stats is not None:
+        rows = [f"{label:<10} {_fmt_num(stats.get(key, 0)):>12}" for key, label in _STATS_30]
+        lines.append("```\n" + "\n".join(rows) + "\n```")
+        lines.append(f"🎯 **AP** {_fmt_num(stats.get('attribute_points', 0))} unspent")
+
+    d = report.derived or {}
+    bits: list[str] = []
+    if "battlePower" in d:
+        bits.append(f"⚡ **BP** {_fmt_num(d['battlePower'])}")
+    if "level" in d:
+        bits.append(f"📈 **Lvl** {_fmt_num(d['level'])}")
+    vitals = []
+    if "health" in d or "maxHealth" in d:
+        vitals.append(f"HP {_fmt_num(d.get('health', '?'))}/{_fmt_num(d.get('maxHealth', '?'))}")
+    vitals += [f"{label} {_fmt_num(d[key])}" for label, key in (("EN", "maxEnergy"), ("ST", "maxStamina")) if key in d]
+    if vitals:
+        bits.append("❤️ " + " / ".join(vitals))
+    if bits:
+        lines.append(" · ".join(bits))
+    if lines:
+        return _section("📊 Stats", _truncate("\n".join(lines), 1024))
+
+
+def _resources_30(report: DebugReport) -> str | None:
+    d = report.derived or {}
+    parts: list[str] = []
+    res = dmz_group(report, "resources")
+    if res is not None:
+        for key, label, cap in (("energy", "Energy", "maxEnergy"), ("stamina", "Stamina", "maxStamina")):
+            limit = f"/{_fmt_num(d[cap])}" if cap in d else ""
+            parts.append(f"**{label}** {_fmt_num(res.get(key, 0))}{limit}")
+        parts.append(f"**Release** {_fmt_num(res.get('release', 0))}")
+        parts += [f"**{label}** {_fmt_num(res[key])}" for key, label in (
+            ("release_limit", "Release cap"), ("sparking", "Sparking"), ("rage", "Rage")) if key in res]
+    wallet = dmz_group(report, "wallet")
+    if wallet is not None:
+        parts.append(f"**Zeni** {_fmt_num(wallet.get('zeni', 0))}")
+    progression = dmz_group(report, "progression")
+    if progression is not None:
+        parts.append(f"**Alignment** {_fmt_num(progression.get('alignment', 0))}")
+        if progression.get("difficulty"):
+            parts.append(f"**Difficulty** `{progression['difficulty']}`")
+        parts.append(f"**Deaths** {_fmt_num(progression.get('death_count', 0))}")
+    if parts:
+        return _section("🔋 Resources", _truncate(" · ".join(parts), 1024))
+
+
+def _state_30(report: DebugReport) -> str | None:
+    lines: list[str] = []
+    health = as_number((report.derived or {}).get("health"))
+    afterlife = dmz_group(report, "afterlife") or {}
+    if as_bool(afterlife.get("alive", True)) is False or (health is not None and health <= 0):
+        lines.append("💀 **Dead**")
+    elif health is not None:
+        lines.append("❤️ Alive")
+    active = [label for path, key, label in _STATE_FLAGS_30 if as_bool((dmz_group(report, path) or {}).get(key))]
+    if active:
+        lines.append("🎏 " + " · ".join(active))
+    if lines:
+        return _section("🩺 State", _truncate("\n".join(lines), 1024))
+
+
+def _forms_30(report: DebugReport) -> str | None:
+    forms = dmz_group(report, "forms")
+    if forms is None:
+        return
+    active = forms.get("active")
+    lines = [f"Current: `{_short(active)}`" if active else "Current: base"]
+    if (selected := forms.get("selected")) and selected != active:
+        lines.append(f"Selected: `{_short(selected)}`")
+    if previous := forms.get("previous"):
+        lines.append(f"Previous: `{_short(previous)}`")
+    if stack := forms.get("stack_active"):
+        lines.append(f"Stack: `{_short(stack)}` (active)")
+    elif stack := forms.get("stack_selected"):
+        lines.append(f"Stack: `{_short(stack)}` (selected)")
+    owned = forms.get("owned")
+    if isinstance(owned, list) and owned:
+        lines.append(f"🔓 {len(owned)} owned")
+    masteries = forms.get("masteries")
+    if isinstance(masteries, dict) and masteries:
+        # Each form has its own mastery cap (in its definition, not the report), so the card only lists values.
+        shown = [f"`{_short(name)}` {_fmt_num(v)}" for name, v in list(masteries.items())[:6]]
+        extra = len(masteries) - len(shown)
+        lines.append("🏅 Masteries: " + " · ".join(shown) + (f" · +{extra} more" if extra > 0 else ""))
+    return _section("🔥 Forms", _truncate("\n".join(lines), 1024))
+
+
+def _skills_30(report: DebugReport) -> str | None:
+    skills = dmz_group(report, "skills") or {}
+    levels = skills.get("levels")
+    if not isinstance(levels, dict) or not levels:
+        return
+    active = set(skills.get("active") or [])
+    entries = [f"{'⭐' if sid in active else ''}`{_short(sid)}` {_fmt_num(lvl)}" for sid, lvl in levels.items()]
+    return _section(f"📚 Skills ({len(entries)})", _truncate(" · ".join(entries), 1024))
+
+
+def _techniques_30(report: DebugReport) -> str | None:
+    tech = dmz_group(report, "techniques")
+    if tech is None:
+        return
+    lines: list[str] = []
+    slots = tech.get("slots")
+    if isinstance(slots, list):
+        equipped = [f"{i}:`{_short(s)}`" for i, s in enumerate(slots) if isinstance(s, str) and s.strip()]
+        if equipped:
+            lines.append("🎰 " + " · ".join(equipped))
+    unlocked = tech.get("unlocked")
+    if isinstance(unlocked, dict) and unlocked:
+        kinds = Counter(str(t.get("kind") or "?").lower() for t in unlocked.values() if isinstance(t, dict))
+        breakdown = " · ".join(f"{n} {kind}" for kind, n in kinds.most_common())
+        lines.append(f"🔓 {len(unlocked)} unlocked" + (f" ({breakdown})" if breakdown else ""))
+    if lines:
+        return _section("🌀 Techniques", _truncate("\n".join(lines), 1024))
+
+
+def _modifiers_30(report: DebugReport) -> str | None:
+    lines: list[str] = []
+    effects = dmz_group(report, "effects") or {}
+    named = [e for e in effects.get("named") or [] if isinstance(e, dict)]
+    secondary = [e for e in effects.get("secondary") or [] if isinstance(e, dict)]
+    if named or secondary:
+        names = [f"{_short(e.get('id', '?'))} ({_duration_30(e)})" for e in named[:6]]
+        names += [f"{e.get('stat', '?')} ×{_fmt_num(e.get('factor', 0))} ({_duration_30(e)})" for e in secondary[:4]]
+        lines.append("✨ **Effects:** " + ", ".join(names))
+
+    cooldowns = diag.summarize_cooldowns(report)
+    if cooldowns:
+        lines.append("⏳ **Cooldowns:** " + ", ".join(f"{_short(name)} {secs}s" for name, secs in cooldowns[:8]))
+
+    by_stat = (dmz_group(report, "bonuses") or {}).get("by_stat")
+    if isinstance(by_stat, dict):
+        active = [k for k, v in by_stat.items() if isinstance(v, list) and v]
+        if active:
+            lines.append("➕ **Bonuses on:** " + ", ".join(sorted(active)))
+
+    if lines:
+        return _section("🧪 Active Modifiers", _truncate("\n".join(lines), 1024))
+
+
+def _duration_30(effect: dict) -> str:
+    """Effect durations are ticks, -1 is permanent (Effects.PERMANENT in the mod)."""
+    ticks = as_number(effect.get("duration", 0))
+    return "permanent" if ticks == -1 else f"{_fmt_num(ticks or 0)}t"
+
+
 # ── Cog ──────────────────────────────────────────────────────────────────────
 
 class DmzDebugCog(commands.Cog):
-    """Detects and renders ``/dmzdebug`` dumps posted as attachments."""
+    """Detects and renders ``/dmzdebug`` dumps (2.x) and ``/dmz report`` files (3.0) posted as attachments."""
 
     def __init__(self, bot: discord.Bot):
         self.bot = bot
@@ -501,6 +697,10 @@ class DmzDebugCog(commands.Cog):
         """The whole dump on the 24h log viewer; the card still posts if this fails."""
         char = report.sections.get("Character")
         char = char if isinstance(char, dict) else {}
+        if report.generation == 3:
+            identity = dmz_group(report, "identity") or {}
+            char = {"Race": identity.get("race"), "Class": identity.get("class"),
+                    "CurrentForm": (dmz_group(report, "forms") or {}).get("active")}
         facts = [
             ("Player", report.player_name or ""),
             ("Race", str(char.get("Race") or "")),

@@ -1,15 +1,44 @@
 """Pure diagnostic helpers over a parsed :class:`DebugReport`.
 
 These are Discord-agnostic so they can be unit tested without a bot: party
-client-vs-server desync detection (section 7.6) and the warnings panel
-(section 7 "Warnings panel"). The cog renders whatever these return.
+client-vs-server desync detection (section 7.6, 2.x only: a 3.0 report has no
+party view) and the warnings panel (section 7 "Warnings panel"), for both 2.x
+dumps and 3.0 ``/dmz report`` files. The cog renders whatever these return.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from bulmaai.utils.dmzdebug_parser import DebugReport, as_bool, as_number, ticks_to_seconds
+from bulmaai.utils.dmzdebug_parser import (
+    DebugReport,
+    as_bool,
+    as_number,
+    dmz_group,
+    group_error,
+    quest_entries_30,
+    ticks_to_seconds,
+)
+
+# 3.0 DebugReportScope: the dragonminez group paths each scope writes (scope "all" writes every group, no fixed set).
+REPORT_SCOPE_GROUPS: dict[str, tuple[str, ...]] = {
+    "stats": (
+        "stats", "wallet", "progression", "resources", "cooldowns", "effects", "bonuses", "growth",
+        "derived_attributes", "regeneration", "consumables", "item_stat_accessories", "z_soul_state",
+        "z_soul_capacity", "gravity_state",
+    ),
+    "character": (
+        "identity", "forms", "racial", "fusion", "racial_look", "tail", "permanent_aura", "mutant_rage",
+        "false_super_saiyan", "afterlife", "triggered_forms", "form_runtime", "fusion_state",
+    ),
+    "techniques": ("skills", "techniques", "technique_creator", "ki_weapon", "sparking"),
+    "quests": (
+        "quest_log", "quest_runtime", "missions", "deeds", "party_runtime", "quest_place", "trial_progress",
+        "bonds", "shop_ledger", "wish_state", "training_records", "mind_records",
+    ),
+}
+
+_ERROR_TEXT_LIMIT = 200
 
 # Scope → sections that should be present, so we can warn when one is missing.
 _SCOPE_SECTIONS: dict[str, tuple[str, ...]] = {
@@ -94,7 +123,9 @@ def collect_warnings(report: DebugReport, *, filename: str | None = None,
     warnings: list[str] = list(report.warnings)
 
     # Missing sections for the requested scope.
-    if report.scope:
+    if report.generation == 3:
+        warnings.extend(_report_30_warnings(report))
+    elif report.scope:
         expected = _SCOPE_SECTIONS.get(report.scope.upper())
         if expected:
             present = set(report.sections.keys())
@@ -129,9 +160,49 @@ def collect_warnings(report: DebugReport, *, filename: str | None = None,
     return warnings
 
 
+def _report_30_warnings(report: DebugReport) -> list[str]:
+    """3.0 checks: dead, no character yet, groups the mod could not encode, groups the scope should have written."""
+    warnings: list[str] = []
+    health = as_number((report.derived or {}).get("health"))
+    if health is not None and health <= 0:
+        warnings.append("Player is dead (health 0).")
+    afterlife = dmz_group(report, "afterlife")
+    if afterlife is not None and as_bool(afterlife.get("alive", True)) is False:
+        revived = (as_number(afterlife.get("temp_return_ticks")) or 0) > 0
+        warnings.append(
+            "Player is dead (`afterlife` alive: false)" + (", temporarily revived." if revived else ", a spirit.")
+        )
+    identity = dmz_group(report, "identity")
+    if identity is not None and not identity.get("race"):
+        warnings.append("No character yet: `identity` has no race (character creation not finished).")
+
+    for group_id, value in report.groups.items():
+        error = group_error(value)
+        if error is not None:
+            message = error if len(error) <= _ERROR_TEXT_LIMIT else error[: _ERROR_TEXT_LIMIT - 1] + "…"
+            warnings.append(f"Group `{_plain(group_id)}` could not be encoded: `{_plain(message)}`")
+
+    expected = REPORT_SCOPE_GROUPS.get((report.scope or "").lower(), ())
+    missing = [f"dragonminez:{path}" for path in expected if f"dragonminez:{path}" not in report.groups]
+    if missing:
+        warnings.append(
+            f"Scope `{_plain(report.scope or '')}` should include but is missing: "
+            + ", ".join(f"`{m}`" for m in missing)
+        )
+    return warnings
+
+
+def _plain(text: str) -> str:
+    """File text that goes inside a code span: a backtick would end it early."""
+    return text.replace("`", "'")
+
+
 def summarize_cooldowns(report: DebugReport) -> list[tuple[str, float]]:
     """Return active cooldowns (value > 0) as ``(name, seconds)`` pairs, sorted."""
     cds = report.sections.get("Cooldowns") or {}
+    if report.generation == 3:
+        # 3.0 cooldowns group: {"map": {cooldown id: remaining ticks}}.
+        cds = (dmz_group(report, "cooldowns") or {}).get("map") or {}
     if not isinstance(cds, dict):
         return []
     active: list[tuple[str, float]] = []
@@ -148,8 +219,11 @@ def tracked_quest_objectives(report: DebugReport) -> dict[str, Any] | None:
 
     Returns ``{"quest_id", "status", "objectives": [(i, cur, req)], "unclaimed": [i]}``
     for the tracked quest, or ``None``. Works off ``PlayerQuestData`` (raw NBT or
-    JSON), which carries the per-objective cur/req detail (section 4.10).
+    JSON), which carries the per-objective cur/req detail (section 4.10); a 3.0 report from its
+    ``quest_log`` group.
     """
+    if report.generation == 3:
+        return _tracked_quest_30(report)
     # ``report.quests`` is the summary; the raw NBT is "PlayerQuestData (raw)" in text dumps, "PlayerQuestData" in JSON.
     raw = report.sections.get("PlayerQuestData (raw)") or report.sections.get("PlayerQuestData")
     if not isinstance(raw, dict):
@@ -187,6 +261,21 @@ def tracked_quest_objectives(report: DebugReport) -> dict[str, Any] | None:
         "objectives": objectives,
         "unclaimed": unclaimed,
     }
+
+
+def _tracked_quest_30(report: DebugReport) -> dict[str, Any] | None:
+    tracked = (dmz_group(report, "quest_log") or {}).get("tracked")
+    entries = quest_entries_30(report)
+    target = next((e for e in entries if tracked and e.get("quest") == tracked), None)
+    if target is None:
+        target = next((e for e in entries if str(e.get("status", "")).lower() == "active"), None)
+    if target is None:
+        return None
+    current = target.get("objectives") if isinstance(target.get("objectives"), list) else []
+    required = target.get("required") if isinstance(target.get("required"), list) else []
+    objectives = [(str(i), cur, required[i] if i < len(required) else None) for i, cur in enumerate(current)]
+    # The log keeps the claimed reward indexes but not how many rewards the quest has, so unclaimed is unknown.
+    return {"quest_id": target.get("quest"), "status": target.get("status"), "objectives": objectives, "unclaimed": []}
 
 
 def _tracked_quest_id(report: DebugReport, raw: dict[str, Any]) -> str | None:

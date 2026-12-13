@@ -175,7 +175,7 @@ def welcome_card(
 ) -> discord.ui.DesignerView:
     """The welcome DM for a patron who just got, or moved to, `tier` (kind new / upgrade / downgrade)."""
     tier_name = t(TEXT, f"tier_{tier}", language)
-    values = {"name": member.display_name, "tier": tier_name, "role": role.mention}
+    values = {"name": member.display_name, "tier": tier_name, "role": f"**{role.name}**"}
     fills = {
         "chat": _channel(chat_channel_id, "the_chat", language),
         "downloads": _channel(downloads_channel_id, "the_downloads", language),
@@ -203,7 +203,7 @@ def welcome_card(
             member.display_avatar.url,
         ),
         discord.ui.Separator(),
-        f"{t(TEXT, 'gets', language, tier=tier_name)}\n{t(TEXT, f'perks_{tier}', language, role=role.mention)}",
+        f"{t(TEXT, 'gets', language, tier=tier_name)}\n{t(TEXT, f'perks_{tier}', language, role=values['role'])}",
         note,
         f"{t(TEXT, 'steps', language)}\n{steps}",
         t(TEXT, "footer", language),

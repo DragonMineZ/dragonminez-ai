@@ -1829,7 +1829,7 @@ class PatreonWhitelistFlowCog(ReloadableCog):
             body_html=(
                 f"{prefix}<b>{html.escape(nickname)}</b> has been whitelisted. "
                 f"You now have access to {downloads} DragonMineZ early-access versions! "
-                "Already in Minecraft? Just join the world or server again (2.x builds may still need a game restart)."
+                "Already in Minecraft? Just join the world or server again, no restart needed."
             ),
             steps=(True, True, True),
         )

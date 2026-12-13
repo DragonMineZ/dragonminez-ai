@@ -53,25 +53,32 @@ class EligibilityTests(unittest.TestCase):
             asyncio.run(patreon_perks.claim(discord_user_id=1, perk="spaceship", minecraft_username="x", details="y"))
 
 
+def _dm_member():
+    user = member(OWNER_ID, ES_ROLE)
+    user.send = AsyncMock(return_value=SimpleNamespace(jump_url="https://discord.com/channels/@me/1/2"))
+    return user
+
+
 class CheckCardButtonTests(unittest.IsolatedAsyncioTestCase):
     async def pick(self, synced):
         interaction = SimpleNamespace(
-            user=member(OWNER_ID, ES_ROLE),
+            user=_dm_member(),
             data={"values": ["patreon"]},
             message=SimpleNamespace(flags=discord.MessageFlags(ephemeral=False), edit=AsyncMock()),
             channel=make_channel(),
-            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
         )
         with patch.object(patreon_members, "has_synced", AsyncMock(return_value=True)), \
                 patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=synced)):
             await _cog().on_panel_select(interaction)
-        return [b.custom_id for b in buttons(interaction.response.send_message.await_args.kwargs["view"])]
+        return [b.custom_id for b in buttons(interaction.user.send.await_args.kwargs["view"])]
 
     async def test_perk_tier_patrons_get_the_claim_button_first(self):
-        self.assertEqual(await self.pick(_synced()), ["patreon_perk:es", "ticket_form:patreon:es"])
+        self.assertEqual(await self.pick(_synced()), ["patreon_perk:es", "patreon_recheck:es"])
 
     async def test_others_dont(self):
-        self.assertEqual(await self.pick(_synced("former_patron")), ["ticket_form:patreon:es"])
+        self.assertEqual(await self.pick(_synced("former_patron")), ["patreon_recheck:es"])
 
 
 class ClaimButtonTests(unittest.IsolatedAsyncioTestCase):
@@ -257,18 +264,19 @@ class TestUserTests(unittest.IsolatedAsyncioTestCase):
         cog = _cog()
         cog.settings.patreon_test_user_ids = (OWNER_ID,)
         interaction = SimpleNamespace(
-            user=member(OWNER_ID, ES_ROLE),
+            user=_dm_member(),
             data={"values": ["patreon"]},
             message=SimpleNamespace(flags=discord.MessageFlags(ephemeral=False), edit=AsyncMock()),
             channel=make_channel(),
-            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
         )
         with patch.object(patreon_members, "has_synced", AsyncMock(return_value=False)), \
                 patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=None)) as real_lookup:
             await cog.on_panel_select(interaction)
         real_lookup.assert_not_awaited()
-        view = interaction.response.send_message.await_args.kwargs["view"]
-        self.assertEqual([b.custom_id for b in buttons(view)], ["patreon_perk:es", "ticket_form:patreon:es"])
+        view = interaction.user.send.await_args.kwargs["view"]
+        self.assertEqual([b.custom_id for b in buttons(view)], ["patreon_perk:es", "patreon_recheck:es"])
         self.assertIn("patrocinador activo (Saiyan)", text(view))
 
     async def test_others_still_go_through_the_sync(self):

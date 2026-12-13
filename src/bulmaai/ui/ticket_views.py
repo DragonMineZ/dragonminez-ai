@@ -1099,7 +1099,10 @@ class TicketModal(discord.ui.DesignerModal):
     """A category's intake form, entirely in language; the ticket it opens gets that support language."""
 
     # Label-wrapped inputs: Discord shows legacy action-row inputs as required even with required=false.
-    def __init__(self, category: TicketCategory, language: str = "en") -> None:
+    def __init__(
+        self, category: TicketCategory, language: str = "en", note: tuple[str, str] | None = None
+    ) -> None:
+        """note: one more (English label, value) answer the bot adds (the Patreon check that was already done)."""
         text = category.text(language)
         labels = [
             discord.ui.Label(
@@ -1119,6 +1122,7 @@ class TicketModal(discord.ui.DesignerModal):
         super().__init__(*labels, title=text.title)
         self.category = category
         self.language = language if language in LANGUAGES else "en"
+        self.note = note
 
     async def callback(self, interaction: discord.Interaction) -> None:
         cog = interaction.client.get_cog(COG_NAME)
@@ -1129,6 +1133,8 @@ class TicketModal(discord.ui.DesignerModal):
             (label, (item.item.value or "").strip())
             for (label, _), item in zip(self.category.text("en").fields, self.children)
         ]
+        if self.note:
+            answers.append(self.note)
         await cog.create_ticket(
             interaction,
             self.category,

@@ -99,7 +99,6 @@ from bulmaai.ui.ticket_views import (
     dm_reminder,
     dm_solved,
     dm_transcript,
-    form_custom_id,
     form_language_card,
     language_changed,
     language_set,
@@ -469,6 +468,10 @@ class TicketsCog(ReloadableCog):
             handler = self.on_language
         elif custom_id.startswith(FORM_BUTTON_PREFIX):
             handler = self.on_form_language
+        elif custom_id.startswith(patreon_check.RECHECK_PREFIX):
+            handler = self.on_patreon_recheck
+        elif custom_id.startswith(patreon_check.TICKET_PREFIX):
+            handler = self.on_patreon_ticket
         elif custom_id.startswith(patreon_perks_ui.PERK_BUTTON_PREFIX):
             handler = self.on_perk_claim
         elif custom_id.startswith(patreon_perks_ui.DECISION_PREFIX):
@@ -563,7 +566,11 @@ class TicketsCog(ReloadableCog):
         # invisible=False: a modal submit's default ("invisible") defer would edit the public panel message instead.
         if not interaction.response.is_done():
             await interaction.response.defer(ephemeral=True, invisible=False)
+        if guild is None:  # a form sent from a DM (the Patreon check): the server the ticket category lives in
+            guild = self._ticket_guild()
+            member = await self._ticket_guild_member(member.id) if guild is not None else None
         if guild is None or not isinstance(member, discord.Member):
+            await interaction.edit_original_response(content=t(language or self._lang(interaction), "failed"))
             return None
         reply_language = language or user_language(interaction.user, settings, interaction)
         await interaction.edit_original_response(content=t(reply_language, "creating"))
@@ -885,21 +892,39 @@ class TicketsCog(ReloadableCog):
             await self._safely(message.edit(view=panel_view()), interaction.channel)
 
     async def _send_patreon_check(self, interaction: discord.Interaction, category, languages) -> bool:
-        """The Patreon category's first answer: what Patreon says about the clicker and the usual fix, ephemeral,
-        with a "Still need help" button that opens the form. False (nothing sent) when Patreon data isn't there."""
-        if not getattr(self.settings, "PATREON_CREATOR_TOKEN", None):
-            return False
-        try:
-            test_user = patreon_members.is_test_user(interaction.user.id, self.settings)
-            if not test_user and not await patreon_members.has_synced():
-                return False
-            member = await patreon_members.lookup(interaction.user.id, self.settings)
-        except Exception:
-            log.warning("Patreon check lookup failed; opening the form", exc_info=True)
-            return False
+        """The Patreon category's first answer: the check card in the member's DMs, where "Check again" and only
+        then "Still need help" lead to a ticket. The panel click gets a link to it, or with DMs closed how to open
+        them and try again (no form). False (nothing sent) when Patreon data isn't there: the form opens as before."""
         language = languages[0] if len(languages) == 1 else self._lang(interaction)
+        view = await self._patreon_check_card(interaction.user, language, rechecked=False)
+        if view is None:
+            return False
+        await interaction.response.defer(ephemeral=True, invisible=False)
+        try:
+            message = await interaction.user.send(view=view)
+        except discord.HTTPException:
+            text = i18n_t(patreon_check.TEXT, "dms_closed", language)
+        else:
+            text = i18n_t(patreon_check.TEXT, "dm_sent", language, url=message.jump_url)
+        await interaction.followup.send(text, ephemeral=True)
+        return True
+
+    async def _patreon_check_card(self, user: discord.abc.User, language: str, *, rechecked: bool):
+        """What Patreon says about user and the usual fix, as the DM card; None when Patreon data isn't there."""
+        if not getattr(self.settings, "PATREON_CREATOR_TOKEN", None):
+            return None
+        try:
+            test_user = patreon_members.is_test_user(user.id, self.settings)
+            if not test_user and not await patreon_members.has_synced():
+                return None
+            member = await patreon_members.lookup(user.id, self.settings)
+        except Exception:
+            log.warning("Patreon check lookup failed", exc_info=True)
+            return None
+        # A DM click hands us a User, which has no roles: read them off the server the tickets live in.
+        server_member = user if hasattr(user, "roles") else await self._ticket_guild_member(user.id)
         diagnosis = patreon_check.diagnose(
-            has_role=has_patreon_access_role(interaction.user, settings=self.settings),  # a User (DM) has no roles
+            has_role=server_member is not None and has_patreon_access_role(server_member, settings=self.settings),
             member=member,
             eligible_tier_ids=self.settings.patreon_eligible_tier_ids,
         )
@@ -908,9 +933,48 @@ class TicketsCog(ReloadableCog):
             if patreon_perks.can_claim(member, self.settings.patreon_perk_tier_titles)
             else None
         )
-        view = patreon_check.check_card(diagnosis, member, language, form_custom_id(category.key, language), claim)
-        await interaction.response.send_message(view=view, ephemeral=True)
-        return True
+        return patreon_check.check_card(diagnosis, member, language, rechecked=rechecked, claim_button=claim)
+
+    async def on_patreon_recheck(self, interaction: discord.Interaction) -> None:
+        """The DM card's "Check again": fresh Patreon data (PatreonMembersCog.refresh), then the card again, now
+        with "Still need help"."""
+        language = ((interaction.data or {}).get("custom_id") or "").removeprefix(patreon_check.RECHECK_PREFIX)
+        language = language if language in LANGUAGES else self._lang(interaction)
+
+        async def recheck():
+            members_cog = self.bot.get_cog("PatreonMembersCog")
+            if members_cog is not None:
+                await members_cog.refresh()
+            view = await self._patreon_check_card(interaction.user, language, rechecked=True)
+            if view is None:
+                return False
+            await interaction.edit_original_response(view=view)
+
+        await while_busy(interaction, self._working, recheck, failed=t(language, "failed"))
+
+    async def on_patreon_ticket(self, interaction: discord.Interaction) -> None:
+        """The DM card's "Still need help": the Patreon form, noting for staff and the AI that the check was done."""
+        language, diagnosis = patreon_check.parse_ticket_custom_id((interaction.data or {}).get("custom_id") or "")
+        language = language if language in LANGUAGES else self._lang(interaction)
+        note = (patreon_check.NOTE_LABEL, patreon_check.NOTE.format(diagnosis=diagnosis or "unknown"))
+        await interaction.response.send_modal(TicketModal(CATEGORIES[PATREON_CATEGORY_KEY], language, note=note))
+
+    def _ticket_guild(self) -> discord.Guild | None:
+        """The server the ticket category lives in (forms sent from DMs open their ticket there)."""
+        category_id = self.settings.ai_ticket_category_id
+        return getattr(self.bot.get_channel(category_id), "guild", None) if category_id else None
+
+    async def _ticket_guild_member(self, user_id: int) -> discord.Member | None:
+        guild = self._ticket_guild()
+        if guild is None:
+            return None
+        member = guild.get_member(user_id)
+        if member is not None:
+            return member
+        try:
+            return await guild.fetch_member(user_id)
+        except discord.HTTPException:
+            return None
 
     async def on_perk_claim(self, interaction: discord.Interaction) -> None:
         """The check card's "Claim a perk": the form with the perks they haven't claimed yet. Eligibility is read

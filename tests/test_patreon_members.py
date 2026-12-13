@@ -261,12 +261,18 @@ class CheckCardTests(unittest.IsolatedAsyncioTestCase):  # py-cord views need a 
         self.assertEqual(patreon_check.diagnose(has_role=False, member=_synced("declined_patron"), eligible_tier_ids=tiers),
                          patreon_check.NOT_ENTITLED)
 
-    async def test_card_names_the_status_and_opens_the_form(self):
-        view = patreon_check.check_card(patreon_check.NOT_ENTITLED, _synced("declined_patron"), "es", "ticket_form:patreon:es")
-        self.assertIn("tu último pago fue rechazado", text(view))
-        self.assertEqual([(b.label, b.custom_id) for b in buttons(view)], [("Aún necesito ayuda", "ticket_form:patreon:es")])
-        entitled = patreon_check.check_card(patreon_check.ENTITLED_NO_ROLE, _synced(), "en", "ticket_form:patreon:en")
+    async def test_ticket_button_only_after_a_check_again(self):
+        first = patreon_check.check_card(patreon_check.NOT_ENTITLED, _synced("declined_patron"), "es", rechecked=False)
+        self.assertIn("tu último pago fue rechazado", text(first))
+        self.assertEqual([(b.label, b.custom_id) for b in buttons(first)], [("Revisar de nuevo", "patreon_recheck:es")])
+        again = patreon_check.check_card(patreon_check.NOT_FOUND, None, "en", rechecked=True)
+        self.assertEqual([b.custom_id for b in buttons(again)], ["patreon_recheck:en", "patreon_ticket:en:not_found"])
+        entitled = patreon_check.check_card(patreon_check.ENTITLED_NO_ROLE, _synced(), "en", rechecked=False)
         self.assertIn("(Saiyan)", text(entitled))
+
+    def test_ticket_custom_id_round_trip(self):
+        self.assertEqual(patreon_check.parse_ticket_custom_id("patreon_ticket:pt:has_role"), ("pt", "has_role"))
+        self.assertEqual(patreon_check.parse_ticket_custom_id("patreon_ticket:pt:bogus"), ("pt", ""))
 
 
 class PanelCheckTests(unittest.IsolatedAsyncioTestCase):
@@ -278,33 +284,84 @@ class PanelCheckTests(unittest.IsolatedAsyncioTestCase):
         bot = SimpleNamespace(settings=settings, get_cog=lambda name: None, get_channel=lambda _id: None, user=SimpleNamespace(id=9))
         return TicketsCog(bot)
 
-    def pick(self, user):
+    def pick(self, user, dm_error=None):
+        user.send = AsyncMock(
+            side_effect=dm_error, return_value=SimpleNamespace(jump_url="https://discord.com/channels/@me/1/2")
+        )
         return SimpleNamespace(
             user=user,
             data={"values": ["patreon"]},
             message=SimpleNamespace(flags=discord.MessageFlags(ephemeral=False), edit=AsyncMock()),
             channel=make_channel(),
-            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock()),
+            response=SimpleNamespace(send_modal=AsyncMock(), send_message=AsyncMock(), defer=AsyncMock()),
+            followup=SimpleNamespace(send=AsyncMock()),
         )
 
-    async def test_patreon_pick_shows_the_check_first_in_the_members_language(self):
+    async def test_patreon_pick_dms_the_check_in_the_members_language(self):
         interaction = self.pick(member(OWNER_ID, ES_ROLE))
         with patch.object(patreon_members, "has_synced", AsyncMock(return_value=True)), \
                 patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=_synced())):
             await self.cog().on_panel_select(interaction)
         interaction.response.send_modal.assert_not_awaited()
-        sent = interaction.response.send_message.await_args.kwargs
-        self.assertIs(sent["ephemeral"], True)
-        self.assertIn("patrocinador activo (Saiyan)", text(sent["view"]))
-        self.assertEqual([b.custom_id for b in buttons(sent["view"])], ["ticket_form:patreon:es"])
+        dm = interaction.user.send.await_args.kwargs["view"]
+        self.assertIn("patrocinador activo (Saiyan)", text(dm))
+        self.assertEqual([b.custom_id for b in buttons(dm)], ["patreon_recheck:es"])  # no ticket yet
+        reply = interaction.followup.send.await_args
+        self.assertIn("https://discord.com/channels/@me/1/2", reply.args[0])
+        self.assertIs(reply.kwargs["ephemeral"], True)
         self.assertEqual(interaction.message.edit.await_count, 1)  # the public panel is still reset
+
+    async def test_closed_dms_ask_to_open_them_and_try_again(self):
+        forbidden = discord.Forbidden(SimpleNamespace(status=403, reason="Forbidden"), "Cannot send messages")
+        interaction = self.pick(member(OWNER_ID, ES_ROLE), dm_error=forbidden)
+        with patch.object(patreon_members, "has_synced", AsyncMock(return_value=True)), \
+                patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=None)):
+            await self.cog().on_panel_select(interaction)
+        self.assertIn("Mensajes directos", interaction.followup.send.await_args.args[0])
+        interaction.response.send_modal.assert_not_awaited()
 
     async def test_members_with_the_role_are_told_so(self):
         interaction = self.pick(member(OWNER_ID, ES_ROLE, PATRON_ROLE))
         with patch.object(patreon_members, "has_synced", AsyncMock(return_value=True)), \
                 patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=None)):
             await self.cog().on_panel_select(interaction)
-        self.assertIn("Ya tienes el rol de Patreon", text(interaction.response.send_message.await_args.kwargs["view"]))
+        self.assertIn("Ya tienes el rol de Patreon", text(interaction.user.send.await_args.kwargs["view"]))
+
+    async def test_check_again_refreshes_and_reads_roles_off_the_ticket_server(self):
+        cog = self.cog()
+        server_member = member(OWNER_ID, PATRON_ROLE)
+        guild = SimpleNamespace(get_member=lambda user_id: server_member if user_id == OWNER_ID else None)
+        members_cog = SimpleNamespace(refresh=AsyncMock())
+        cog.bot.get_cog = lambda name: members_cog if name == "PatreonMembersCog" else None
+        cog.bot.get_channel = lambda _id: SimpleNamespace(guild=guild)
+        cog.settings.ai_ticket_category_id = 77
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=OWNER_ID), data={"custom_id": "patreon_recheck:en"},
+            edit_original_response=AsyncMock(),
+        )
+
+        async def run(_interaction, _working, work, failed=None):
+            await work()
+
+        with patch.object(patreon_members, "has_synced", AsyncMock(return_value=True)), \
+                patch.object(patreon_members, "get_member_by_discord", AsyncMock(return_value=None)), \
+                patch.object(tickets_module, "while_busy", run):
+            await cog.on_patreon_recheck(interaction)
+        members_cog.refresh.assert_awaited_once()
+        view = interaction.edit_original_response.await_args.kwargs["view"]
+        self.assertIn("You already have the Patreon role", text(view))
+        self.assertEqual([b.custom_id for b in buttons(view)], ["patreon_recheck:en", "patreon_ticket:en:has_role"])
+
+    async def test_still_need_help_opens_the_form_with_the_check_noted(self):
+        interaction = SimpleNamespace(
+            user=SimpleNamespace(id=OWNER_ID), data={"custom_id": "patreon_ticket:pt:not_found"},
+            response=SimpleNamespace(send_modal=AsyncMock()),
+        )
+        await self.cog().on_patreon_ticket(interaction)
+        modal = interaction.response.send_modal.await_args.args[0]
+        self.assertEqual((modal.category.key, modal.language), ("patreon", "pt"))
+        self.assertEqual(modal.note[0], "Patreon check")
+        self.assertIn("not_found", modal.note[1])
 
     async def test_without_patreon_data_the_form_opens_as_before(self):
         cases = (

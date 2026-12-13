@@ -1,4 +1,6 @@
+import asyncio
 import logging
+import time
 
 import discord
 from discord.ext import tasks
@@ -10,6 +12,7 @@ log = logging.getLogger(__name__)
 
 SYNC_INTERVAL_MINUTES = 60
 SHADOW_LOG_LINES = 50
+REFRESH_SECONDS = 60
 
 
 class PatreonMembersCog(ReloadableCog):
@@ -18,6 +21,8 @@ class PatreonMembersCog(ReloadableCog):
 
     def __init__(self, bot: discord.Bot):
         self.bot = bot
+        self._refresh_lock = asyncio.Lock()
+        self._refreshed_at = -REFRESH_SECONDS
 
     async def on_startup(self) -> None:
         settings = self.bot.settings
@@ -33,6 +38,25 @@ class PatreonMembersCog(ReloadableCog):
     @tasks.loop(minutes=SYNC_INTERVAL_MINUTES)
     async def sync_members(self) -> None:
         await self.sync_once()
+
+    async def refresh(self) -> None:
+        """A member's "Check again": re-reads the member list (no shadow checks) unless that happened in the last
+        REFRESH_SECONDS, so many clicks cost one Patreon fetch. Failures keep the stored list."""
+        # ponytail: refetches the whole campaign; a per-member lookup needs their Patreon id, which unlinked people lack
+        async with self._refresh_lock:
+            if time.monotonic() - self._refreshed_at < REFRESH_SECONDS:
+                return
+            settings = self.bot.settings
+            try:
+                members = await patreon_members.fetch_all_members(
+                    creator_token=settings.PATREON_CREATOR_TOKEN, campaign_id=settings.PATREON_CAMPAIGN_ID
+                )
+            except Exception as exc:
+                log.warning("Patreon refresh failed: %s", exc)
+                return
+            if members:
+                await patreon_members.replace_all(members)
+            self._refreshed_at = time.monotonic()
 
     async def sync_once(self) -> int | None:
         """Members stored, or None when the sync failed or was skipped (the stored list is then left alone)."""

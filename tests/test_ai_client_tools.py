@@ -865,6 +865,40 @@ class SupportAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["tool_results"][0]["arguments"], {"query": "transform key"})
         self.assertEqual(result["reply"], f"Press G. Hold it to charge.\n-# 📖 [Transformations](<{WIKI}>)")
 
+    async def _patron_run(self, **kwargs):
+        """Prefetch + a search in the fast pass and one in the escalation, with the real _search_knowledge."""
+        search = AsyncMock(return_value=[])
+        with (
+            patch("bulmaai.services.ai_client.knowledge.search", search),
+            patch("bulmaai.services.ai_client._create_message", new_callable=AsyncMock) as create_message,
+            patch("bulmaai.services.ai_client._support_info_text", new_callable=AsyncMock, return_value=""),
+            patch("bulmaai.services.ai_client.record_support_ai_trace", new_callable=AsyncMock),
+        ):
+            create_message.side_effect = [
+                _message(content=[_tool_use("search_knowledge", "toolu_1", {"query": "beta commands"})]),
+                _message("Maybe.\n[kind: answer]\n[confidence: 0.3]"),
+                _message(content=[_tool_use("search_knowledge", "toolu_2", {"query": "dmz 3.0 commands"})]),
+                _message("Use /dmz.\n[kind: answer]\n[confidence: 0.9]", response_id="r2"),
+            ]
+            result = await run_support_agent(
+                messages=self.messages,
+                enabled_tools=[],
+                language_hint="en",
+                user_id=123,
+                channel_id=456,
+                settings=_settings(),
+                **kwargs,
+            )
+        self.assertTrue(result["escalated"])
+        self.assertEqual(search.await_count, 3)  # prefetch, fast-pass tool, escalation tool
+        return [call.kwargs.get("include_patron") for call in search.await_args_list]
+
+    async def test_patron_knowledge_reaches_the_prefetch_and_every_tool_search(self) -> None:
+        self.assertEqual(await self._patron_run(patron_knowledge=True), [True, True, True])
+
+    async def test_patron_knowledge_defaults_to_off_everywhere(self) -> None:
+        self.assertEqual(await self._patron_run(), [False, False, False])
+
     async def test_empty_knowledge_search_returns_a_text_block(self) -> None:
         _, create_message, _ = await self._run(
             [

@@ -9,7 +9,10 @@ Each doc has a `source`:
 - `faq`: the generated FAQ (`support-faq.md`), published with
   `scripts/suggest_support_faq.py --publish` (or `--publish-existing` after reviewing
   the Markdown it wrote).
-- `local`: the `.md` files in this folder (this README excluded).
+- `local`: the `.md` files in this folder (this README excluded). A file named `patron--*.md` is
+  patron-only: `knowledge.search` returns it only to patrons, testers and staff, and only in tickets
+  and DMs, never in public channels, `/ask` or crash-log diagnosis. Everything else here is public.
+  Closed tickets whose owner is a patron, tester or staff member are stored as `patron--` docs too.
 
 To add curated knowledge, drop a Markdown file here and commit it. The title is the
 first `# ` heading (or the file name). The bot loads this folder on every start and

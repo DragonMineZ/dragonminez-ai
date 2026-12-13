@@ -348,9 +348,37 @@ class FeedbackPlacementTests(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(await cog._send_messages_with_typing(channel, ["Do this."], ai_answer=True, requester_id=42, feedback=True))
         self.assertEqual(len(buttons(channel.send.await_args.kwargs["view"])), 2)
 
-    async def _sent(self, cog, result, *, where: str = "public"):
+    async def test_patron_knowledge_only_for_a_patron_in_their_ticket_or_dm(self) -> None:
+        cog = _cog(patreon_access_role_ids=(600,))
+        answer = {"reply": "Use /dmz.", "kind": "answer", "ask": None}
+        for where, roles, expected in (
+            ("ticket", (600,), True), ("dm", (600,), True), ("public", (600,), False), ("ticket", (), False),
+        ):
+            with self.subTest(where=where, roles=roles):
+                cog._ticket_owners[13] = 42
+                await self._sent(cog, answer, where=where, member=_member(42, *roles))
+                self.assertIs(self.agent.await_args.kwargs["patron_knowledge"], expected)
+        await self._sent(cog, answer, where="dm", member=None)  # a DM whose member couldn't be resolved
+        self.assertIs(self.agent.await_args.kwargs["patron_knowledge"], False)
+
+    async def test_patron_knowledge_in_a_ticket_needs_its_owner_to_qualify_too(self) -> None:
+        cog = _cog(patreon_access_role_ids=(600,), discord_staff_role_ids=(3,))
+        answer = {"reply": "Use /dmz.", "kind": "answer", "ask": None}
+        # (owner id in the cache, the owner as the guild knows them, expected)
+        for owner_id, owner, expected in (
+            (42, None, True), (99, _member(99, 600), True), (99, _member(99), False), (99, None, False), (None, None, False),
+        ):
+            with self.subTest(owner_id=owner_id, owner=owner):
+                cog._ticket_owners.clear()
+                if owner_id is not None:
+                    cog._ticket_owners[13] = owner_id
+                await self._sent(cog, answer, where="ticket", member=_member(42, 3), owner=owner)  # staff asks
+                self.assertIs(self.agent.await_args.kwargs["patron_knowledge"], expected)
+
+    async def _sent(self, cog, result, *, where: str = "public", member=None, owner=None):
         channel = _text_channel(77 if where == "ticket" else 5) if where != "dm" else MagicMock(spec=discord.DMChannel)
         channel.id = 13
+        channel.guild = types.SimpleNamespace(id=GUILD, get_member=lambda _id: owner)
         requester = _member(42)
         stand_in = ai_tickets._ChoiceMessage(types.SimpleNamespace(user=requester, channel=channel, guild=None), "Hi", 55)
         base = {"tool_results": [], "confidence": 0.9, "suggested_close": False, "language": "en", "response_id": "msg_7"}
@@ -358,7 +386,7 @@ class FeedbackPlacementTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cog, "_extract_image_context", AsyncMock(return_value={})),
             patch.object(cog, "_build_history", AsyncMock(return_value=[])),
             patch.object(cog, "_ticket_language", AsyncMock(return_value="en")),
-            patch("bulmaai.cogs.ai_tickets.run_support_agent", AsyncMock(return_value={**base, **result})),
+            patch("bulmaai.cogs.ai_tickets.run_support_agent", AsyncMock(return_value={**base, **result})) as agent,
             patch.object(cog, "_send_messages_with_typing", AsyncMock(return_value=True)) as send,
             patch.object(cog, "_awaiting_owner", AsyncMock()),
             patch.object(cog, "_mark_ticket_escalated", AsyncMock()),
@@ -366,8 +394,10 @@ class FeedbackPlacementTests(unittest.IsolatedAsyncioTestCase):
             patch.object(cog, "_is_ticket_owner", AsyncMock(return_value=False)),
         ):
             await cog._answer_support(
-                stand_in, in_ticket=where == "ticket", in_dm=where == "dm", mention_request=where == "public", member=None
+                stand_in, in_ticket=where == "ticket", in_dm=where == "dm", mention_request=where == "public",
+                member=member,
             )
+        self.agent = agent
         return send.await_args
 
     async def test_which_answers_get_the_buttons(self) -> None:
@@ -490,12 +520,13 @@ class AskCommandFeedbackTests(unittest.IsolatedAsyncioTestCase):
             "reply": reply, "kind": kind, "language": "en", "response_id": "msg_9", "tool_results": [], "guard_flags": flags,
         }
         with (
-            patch.object(ask_cog, "run_support_agent", AsyncMock(return_value=result)),
+            patch.object(ask_cog, "run_support_agent", AsyncMock(return_value=result)) as agent,
             patch.object(feedback_store, "save", AsyncMock()) as save,
         ):
             await ask_cog.AskCog.ask.callback(cog, ctx, "How do I fix my crash?")
         ctx.defer.assert_awaited_once_with()
         self.sends = ctx.followup.send.await_args_list
+        self.agent = agent
         return ctx.followup.send.await_args.kwargs["view"], save
 
     async def test_answers_get_the_buttons_unless_off(self) -> None:
@@ -506,6 +537,10 @@ class AskCommandFeedbackTests(unittest.IsolatedAsyncioTestCase):
         view, save = await self._ask(self._cog(ai_answer_feedback_enabled=False))
         self.assertEqual(buttons(view), [])
         save.assert_not_called()
+
+    async def test_ask_never_reads_patron_knowledge_even_for_staff(self) -> None:
+        await self._ask(self._cog())  # the asker has the staff role
+        self.assertFalse(self.agent.await_args.kwargs.get("patron_knowledge", False))
 
     async def test_every_reply_is_posted_publicly_as_written(self) -> None:
         for kind, flags in (("offtopic", frozenset()), ("handoff", frozenset()), ("answer", frozenset({"mention"}))):

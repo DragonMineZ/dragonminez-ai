@@ -121,6 +121,12 @@ Console actions are private to Bruno:
   - Only the reporter can click it, or staff opening the ticket for the reporter.
   - The post's text and files move into a bug ticket owned by the reporter, and the forum thread is deleted (status `ticket`).
 
+## Patron-only knowledge (Bruno, 2026-12-13)
+
+- 3.0 is alpha and beta-access only. Public knowledge docs (`data/knowledge/dmz30-*.md`, the Facts file) hold only what anyone may know: version, loaders, requirements, how beta access works. Features, commands, config, progression and the release plan go in `patron--*.md` docs, which only patrons, testers and staff get, and only in tickets and DMs. Never in public channels, `/ask` or crash-log diagnosis, whoever asks. In a ticket the owner must qualify too.
+- The gate lives in code (`knowledge.search(include_patron=)`, `permissions.can_read_patron_knowledge`), not in the prompt. Don't put patron-only facts in the Facts file or prompts, which load for everyone, and don't put a release date in public docs.
+- Review `scripts/suggest_support_faq.py` output for patron-only content before publishing: the FAQ is public.
+
 ## Support info
 
 - Nothing the AI suggests goes live without a staff click (Approve / Discard on the panel's support info page). Approved temporary suggestions without an expiry expire after 7 days.

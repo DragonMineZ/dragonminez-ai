@@ -45,6 +45,24 @@ def has_patreon_access_role(
     return has_any_allowed_role(member, active_settings.patreon_access_role_ids)
 
 
+PATRON_KNOWLEDGE_CHANNEL_KINDS = frozenset({"ticket", "dm"})
+
+
+def is_patron_audience(member: discord.Member | None, settings: Settings) -> bool:
+    """Patrons, testers and staff: who patron-only knowledge docs are for. An unknown member (None) is not."""
+    return member is not None and (
+        is_staff(member, settings=settings)
+        or has_patreon_access_role(member, settings=settings)
+        or has_any_allowed_role(member, settings.dev_jar_tester_role_ids)
+    )
+
+
+def can_read_patron_knowledge(member: discord.Member | None, channel_kind: str | None, settings: Settings) -> bool:
+    """Whether a support answer may draw on patron-only knowledge: only for a patron, tester or staff member, and only
+    where nobody else reads it (a ticket or a DM). Public channels, threads, /ask and log diagnosis never do."""
+    return channel_kind in PATRON_KNOWLEDGE_CHANNEL_KINDS and is_patron_audience(member, settings)
+
+
 BRUNO_ID = 348174141121101824
 
 

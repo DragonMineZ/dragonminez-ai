@@ -20,6 +20,9 @@ from bulmaai.services.ai_oneshot import json_output_config, response_json
 log = logging.getLogger(__name__)
 
 SOURCES = ("mediawiki", "ticket", "faq", "local")
+# Docs whose filename starts with this are for patrons, testers and staff only: search() leaves them out unless
+# include_patron is set (local `patron--*.md` files, and the knowledge of tickets such members opened).
+PATRON_DOC_PREFIX = "patron--"
 SEARCH_TEXT_CHARS = 1500
 RERANK_POOL = 25
 RERANK_TIMEOUT_SECONDS = 10.0
@@ -98,11 +101,27 @@ async def list_by_source(source: str, *, pool: Any | None = None) -> dict[str, s
     return {str(row["filename"]): str(row["content_sha256"]) for row in rows}
 
 
+def is_patron_doc(filename: str) -> bool:
+    return str(filename).startswith(PATRON_DOC_PREFIX)
+
+
+def _like_prefix(prefix: str) -> str:
+    """A LIKE pattern matching `prefix` literally at the start (backslash is LIKE's default escape)."""
+    return re.sub(r"([\\%_])", r"\\\1", prefix) + "%"
+
+
 async def search(
-    query: str, limit: int, *, pool: Any | None = None, settings: Any | None = None, client: Any | None = None
+    query: str,
+    limit: int,
+    *,
+    pool: Any | None = None,
+    settings: Any | None = None,
+    client: Any | None = None,
+    include_patron: bool = False,
 ) -> list[dict[str, Any]]:
     """Best matches first: [{"filename", "title", "url", "text"}], text cut to SEARCH_TEXT_CHARS.
-    With `settings` (rerank on, AI not paused) the best `limit` of a wider FTS pool, picked by the model."""
+    With `settings` (rerank on, AI not paused) the best `limit` of a wider FTS pool, picked by the model.
+    Patron-only docs (PATRON_DOC_PREFIX) are left out in SQL, before the LIMIT, unless include_patron."""
     raw_query = query or ""
     # websearch_to_tsquery ANDs every word, so a full question would match nothing: OR the words, rank sorts it out.
     query = " or ".join(word for word in re.findall(r"\w+", raw_query) if len(word) > 1)
@@ -119,16 +138,20 @@ async def search(
         """
         SELECT filename, title, url, left(content, $3) AS text
         FROM knowledge_docs, websearch_to_tsquery('english', $1) AS q
-        WHERE tsv @@ q
+        WHERE tsv @@ q AND ($4::boolean OR filename NOT LIKE $5)
         ORDER BY ts_rank_cd(tsv, q) DESC, filename
         LIMIT $2
         """,
         query,
         (max(limit, RERANK_POOL) if rerank else limit) + len(excluded),
         SEARCH_TEXT_CHARS,
+        bool(include_patron),
+        _like_prefix(PATRON_DOC_PREFIX),
     )
     if excluded:
         rows = [row for row in rows if str(row["filename"]) not in excluded]
+    if not include_patron:
+        rows = [row for row in rows if not is_patron_doc(row["filename"])]
     docs = [
         {
             "filename": str(row["filename"]),

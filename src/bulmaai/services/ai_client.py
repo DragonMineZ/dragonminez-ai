@@ -439,21 +439,27 @@ def _knowledge_max_results(settings: Any) -> int:
         return DEFAULT_KNOWLEDGE_MAX_RESULTS
 
 
-async def _search_knowledge(query: str, settings: Any) -> list[dict[str, Any]]:
+async def _search_knowledge(query: str, settings: Any, include_patron: bool = False) -> list[dict[str, Any]]:
     """Prefetch retrieval before the first call; a failure only drops the section."""
     if not query:
         return []
     try:
-        return await knowledge.search(query, _knowledge_max_results(settings), settings=settings)
+        return await knowledge.search(
+            query, _knowledge_max_results(settings), settings=settings, include_patron=include_patron
+        )
     except Exception:
         log.exception("Knowledge search failed", extra={"event": "support_knowledge_search_failed"})
         return []
 
 
-async def _run_knowledge_tool(args: dict[str, Any], settings: Any) -> list[dict[str, Any]]:
+async def _run_knowledge_tool(args: dict[str, Any], settings: Any, include_patron: bool = False) -> list[dict[str, Any]]:
     """The `search_knowledge` client tool. Raises on a DB failure (reported to the model as is_error)."""
     query = str(args.get("query") or "").strip()
-    return await knowledge.search(query, _knowledge_max_results(settings), settings=settings) if query else []
+    if not query:
+        return []
+    return await knowledge.search(
+        query, _knowledge_max_results(settings), settings=settings, include_patron=include_patron
+    )
 
 
 async def _prefetch(bot: Any, user_id: int, text: str, account_key: Any = None) -> list[str]:
@@ -615,10 +621,12 @@ async def run_support_agent(
     requester_is_staff: bool = False,
     channel_kind: str | None = None,
     workflow_prefix: str | None = None,
+    patron_knowledge: bool = False,
 ) -> AgentResult:
     """Fast first pass on the support model, escalating when it is unsure, repeats itself or loops on questions.
     workflow_prefix renames the traces (prefix, prefix_escalation, prefix_draft) so non-support callers stay out
-    of the support_* workflows the FAQ/eval exports read."""
+    of the support_* workflows the FAQ/eval exports read. patron_knowledge lets both retrieval paths return
+    patron-only docs; only a private answer to a patron, tester or staff member may set it."""
     first_workflow, escalation_workflow, draft_workflow = (
         (workflow_prefix, f"{workflow_prefix}_escalation", f"{workflow_prefix}_draft")
         if workflow_prefix
@@ -650,7 +658,7 @@ async def run_support_agent(
 
     query = _knowledge_query(messages, user_id)
     knowledge, prefetch_lines, support_info_text = await asyncio.gather(
-        _search_knowledge(query, runtime_settings),
+        _search_knowledge(query, runtime_settings, patron_knowledge),
         _prefetch(bot, user_id, query, (channel_id, user_id) if ticket_conversation else None),
         _support_info_text(),
     )
@@ -671,6 +679,7 @@ async def run_support_agent(
         bot=bot,
         requester_is_staff=requester_is_staff,
         channel_kind=channel_kind,
+        patron_knowledge=patron_knowledge,
     )
     fast_effort = _select_reasoning_effort(runtime_settings, high_confidence=True)
     result, trace = await run(model=model, effort=fast_effort, use_tools=True, workflow=first_workflow)
@@ -762,6 +771,7 @@ async def _run_once(
     channel_kind: str | None,
     notes: list[str] | None = None,
     staff_links: frozenset[str] = frozenset(),
+    patron_knowledge: bool = False,
 ) -> tuple[AgentResult, SupportAITrace]:
     tools: list[dict[str, Any]] = []
     if use_tools:
@@ -821,7 +831,7 @@ async def _run_once(
                         output = {"results": [], "repeated_query": True}
                     else:
                         searched.add(key)
-                        hits = await _run_knowledge_tool(args, settings)
+                        hits = await _run_knowledge_tool(args, settings, patron_knowledge)
                         output = {"results": [{"filename": hit["filename"], "title": hit["title"]} for hit in hits]}
                 else:
                     args = _hydrate_tool_args(

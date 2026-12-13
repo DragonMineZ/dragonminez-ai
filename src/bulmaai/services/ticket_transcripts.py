@@ -6,6 +6,7 @@ Also caches screenshot analyses so images are never re-analyzed.
 """
 
 import asyncio
+import logging
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from bulmaai.database.db import get_pool
 from bulmaai.services import ai_budget, knowledge, support_info
 from bulmaai.services.ai_guard import defuse_mentions, strip_links
 from bulmaai.services.ai_oneshot import json_output_config, response_json
+
+log = logging.getLogger(__name__)
 
 SPEAKER_LABELS = {
     "requester": "Requester",
@@ -345,9 +348,24 @@ def ticket_knowledge_filename(channel_id: int, closed_at: datetime) -> str:
     return f"ticket-{closed_at:%Y%m%d}-{channel_id}.md"
 
 
-async def save_ticket_knowledge(markdown: str, *, filename: str, title: str, pool: Any | None = None) -> str:
-    """Upsert the ticket's knowledge doc; the same filename overwrites the doc an earlier close wrote."""
+def ticket_knowledge_name(filename: str, *, patron: bool) -> str:
+    """The ticket doc's name for its owner: patron-only (knowledge.PATRON_DOC_PREFIX) when the owner is a patron,
+    tester or staff member or can't be resolved, since what they were told may come from patron-only docs."""
+    base = filename.removeprefix(knowledge.PATRON_DOC_PREFIX)
+    return f"{knowledge.PATRON_DOC_PREFIX}{base}" if patron else base
+
+
+async def save_ticket_knowledge(
+    markdown: str, *, filename: str, title: str, replaces: str | None = None, pool: Any | None = None
+) -> str:
+    """Upsert the ticket's knowledge doc; the same filename overwrites the doc an earlier close wrote. `replaces` is
+    the name an earlier close stored: deleted once the new doc is in when the owner's tier moved it to another name."""
     await knowledge.upsert(filename, source="ticket", title=title, content=markdown, pool=pool)
+    if replaces and replaces != filename:
+        try:
+            await knowledge.delete(replaces, pool=pool)
+        except Exception:
+            log.exception("Failed to delete a ticket's stale knowledge doc", extra={"knowledge_filename": replaces})
     return filename
 
 

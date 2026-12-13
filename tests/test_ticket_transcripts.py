@@ -22,6 +22,7 @@ from bulmaai.services.ticket_transcripts import (
     save_ticket_knowledge,
     stored_knowledge_filename,
     summarize_ticket,
+    ticket_knowledge_name,
 )
 
 
@@ -183,6 +184,28 @@ class TicketTranscriptTests(unittest.IsolatedAsyncioTestCase):
         upsert.assert_awaited_once_with(
             "ticket-20260926-42.md", source="ticket", title="Crash", content="# content", pool="pool"
         )
+
+    async def test_save_ticket_knowledge_deletes_the_other_tier_name_after_writing(self) -> None:
+        calls = []
+        upsert = AsyncMock(side_effect=lambda *a, **k: calls.append("upsert"))
+        delete = AsyncMock(side_effect=lambda *a, **k: calls.append("delete"))
+
+        with patch("bulmaai.services.knowledge.upsert", upsert), patch("bulmaai.services.knowledge.delete", delete):
+            await save_ticket_knowledge(
+                "# c", filename="patron--ticket-1-2.md", title="T", replaces="ticket-1-2.md", pool="pool"
+            )
+            await save_ticket_knowledge(
+                "# c", filename="patron--ticket-1-2.md", title="T", replaces="patron--ticket-1-2.md", pool="pool"
+            )
+
+        self.assertEqual(calls, ["upsert", "delete", "upsert"])
+        delete.assert_awaited_once_with("ticket-1-2.md", pool="pool")
+
+    def test_ticket_knowledge_name_adds_or_drops_the_patron_prefix(self) -> None:
+        self.assertEqual(ticket_knowledge_name("ticket-1-2.md", patron=True), "patron--ticket-1-2.md")
+        self.assertEqual(ticket_knowledge_name("patron--ticket-1-2.md", patron=True), "patron--ticket-1-2.md")
+        self.assertEqual(ticket_knowledge_name("patron--ticket-1-2.md", patron=False), "ticket-1-2.md")
+        self.assertEqual(ticket_knowledge_name("ticket-1-2.md", patron=False), "ticket-1-2.md")
 
     async def test_stored_knowledge_filename_reads_the_knowledge_filename_column(self) -> None:
         pool = SimpleNamespace(fetchval=AsyncMock(return_value="ticket-20260901-42.md"))

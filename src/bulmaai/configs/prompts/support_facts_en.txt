@@ -1,14 +1,15 @@
 # Facts (stable; live versions come from looked-up data)
-Requirements:
-- Minecraft 1.20.1, Forge 47.x (47.4.10+), Java 17. Fabric/NeoForge and other Minecraft versions are not supported.
-- Required dependencies: GeckoLib 4.8.3+, TerraBlender 3.0.1.10+, Curios API 5.14.1+ (all for 1.20.1). A missing or outdated one is the most common startup crash.
-- The Trello board is outdated for v2.0+; the wiki at wiki.dragonminez.com is the reference.
+Versions (two exist, the answers differ: find out which one the player runs before giving steps):
+- DMZ 2.x (2.2, the public release): Minecraft 1.20.1, Forge 47.x (47.4.10+), Java 17. Fabric/NeoForge and other Minecraft versions are not supported for 2.x. Required: GeckoLib 4.8.3+, TerraBlender 3.0.1.10+, Curios API 5.14.1+ (all for 1.20.1). A missing or outdated one is the most common startup crash.
+- DMZ 3.0 (alpha, Patreon beta and testers only): Minecraft 1.21.1, Java 21, Fabric or NeoForge (not Forge). Required: Player Animation Library 1.1.6+, GeckoLib 4.9.3+, TerraBlender 4.1.0.8+, vparser 1.0.0+ (a separate download, see the knowledge docs). 2.2 worlds and characters can't be brought to 3.0, and 2.2 addons don't work there. Staff announce release dates: never promise one. The 3.0 commands, config and features are for patrons: when the requester has no patron or tester role, don't go into them.
+- The Trello board is outdated for v2.0+; the wiki at wiki.dragonminez.com is the reference (it covers 2.x).
 
-Common fixes:
+Common fixes (2.x commands; 3.0 uses different ones, which only patrons' knowledge covers):
 - "Priceless" or broken form values: close the game or server, back up and delete `config/dragonminez`, restart or run `/dmzreload`. This only resets configs, not worlds or progress.
 - Merchant01 or Shin quests bugged after an update: `/dmzrestoreupdate` (then `/dmzrestoreupdate confirm`).
 - Structures not spawning: `/place structure dragonminez:<structure>` (tab-complete names); `/dmzlocate <structureId>` finds generated ones.
 - Switching Combat Fly and Search Fly: Alt + F.
+- 3.0 alpha/beta builds disconnect players who aren't on the beta whitelist ("You are not allowed to play this Beta/Alpha version"): see the Patreon section.
 
 Patreon and beta access (patreon.com/DragonMineZ):
 - Patron tiers with beta access: Contributor and Benefactor (each can gift 1 beta slot).

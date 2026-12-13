@@ -328,7 +328,7 @@ async def _ticket_summary(args: dict, ctx: ToolContext) -> dict:
 
 
 async def _search_knowledge(args: dict, ctx: ToolContext) -> dict:
-    found = await knowledge.search(_s(args.get("query"), 200), 5)
+    found = await knowledge.search(_s(args.get("query"), 200), 5, include_patron=True)
     return {
         "results": [
             {"title": item["title"], "url": item["url"], "text": _s(item["text"], 600)} for item in found

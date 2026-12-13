@@ -447,16 +447,26 @@ class CloseTicketTests(unittest.IsolatedAsyncioTestCase):
             ai_ticket_escalation_role_ids=(111, 222),
             ai_ticket_category_id=77,
             ticket_transcript_public_url="https://tickets.example",
+            discord_staff_role_ids=(500,),
+            patreon_access_role_ids=(600,),
+            dev_jar_tester_role_ids=(700,),
         )
         return AITicketsCog(
             types.SimpleNamespace(settings=settings, user=types.SimpleNamespace(id=999), get_cog=lambda name: None)
         )
 
-    def _channel(self, channel_id: int) -> types.SimpleNamespace:
+    def _channel(self, channel_id: int, owner_roles: tuple[int, ...] | None = ()) -> types.SimpleNamespace:
+        """owner_roles None = the owner can't be resolved (left the server)."""
+        owner = None if owner_roles is None else types.SimpleNamespace(
+            roles=[types.SimpleNamespace(id=role_id) for role_id in owner_roles]
+        )
+        fetch = AsyncMock(return_value=owner) if owner is not None else AsyncMock(
+            side_effect=discord.NotFound(types.SimpleNamespace(status=404, reason="Not Found"), "Unknown Member")
+        )
         return types.SimpleNamespace(
             id=channel_id,
             name=f"ticket-{channel_id}",
-            guild=types.SimpleNamespace(id=1),
+            guild=types.SimpleNamespace(id=1, get_member=lambda user_id: owner, fetch_member=fetch),
             created_at=datetime(2026, 9, 26, tzinfo=timezone.utc),
             send=AsyncMock(),
             delete=AsyncMock(),
@@ -518,6 +528,38 @@ class CloseTicketTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(upload.await_args.kwargs["filename"], "ticket-20260901-16.md")
         self.assertEqual(record.await_args.kwargs["knowledge_filename"], "ticket-20260901-16.md")
+
+    async def _close_owned_by(self, owner_roles, stored=None):
+        cog = self._cog()
+        self.stored_knowledge_filename.return_value = stored
+        lines = [TranscriptLine(datetime.now(timezone.utc), "staff", "Vegeta", "Use /dmz beta.")]
+        summary = TicketSummary("Beta", "Beta.", "Used /dmz beta.", True, ("beta",), True)
+        collect, summarize, upload_p, record_p, delete_p = self._patches(cog, lines, 42, summary)
+        with collect, summarize, upload_p as upload, record_p as record, delete_p:
+            await cog._close_ticket(self._channel(16, owner_roles), closed_by_id=5, requester_id=42, resolved=True)
+        self.assertEqual(record.await_args.kwargs["knowledge_filename"], upload.await_args.kwargs["filename"])
+        return upload.await_args.kwargs
+
+    async def test_ticket_knowledge_of_patrons_testers_staff_and_unknown_owners_is_patron_only(self) -> None:
+        for roles in ((600,), (700,), (500,), None):
+            with self.subTest(roles=roles):
+                kwargs = await self._close_owned_by(roles)
+                self.assertRegex(kwargs["filename"], r"^patron--ticket-\d{8}-16\.md$")
+                self.assertIsNone(kwargs["replaces"])
+
+    async def test_ticket_knowledge_of_a_plain_member_keeps_the_normal_name(self) -> None:
+        kwargs = await self._close_owned_by((1,))
+        self.assertRegex(kwargs["filename"], r"^ticket-\d{8}-16\.md$")
+
+    async def test_reclose_keeps_the_same_doc_and_moves_it_when_the_owner_tier_changed(self) -> None:
+        same = await self._close_owned_by((600,), stored="patron--ticket-20260901-16.md")
+        self.assertEqual(same["filename"], "patron--ticket-20260901-16.md")
+        became_patron = await self._close_owned_by((600,), stored="ticket-20260901-16.md")
+        self.assertEqual(became_patron["filename"], "patron--ticket-20260901-16.md")
+        self.assertEqual(became_patron["replaces"], "ticket-20260901-16.md")
+        stopped = await self._close_owned_by((1,), stored="patron--ticket-20260901-16.md")
+        self.assertEqual(stopped["filename"], "ticket-20260901-16.md")
+        self.assertEqual(stopped["replaces"], "patron--ticket-20260901-16.md")
 
     async def test_close_links_the_hosted_page_and_records_it(self) -> None:
         cog = self._cog()

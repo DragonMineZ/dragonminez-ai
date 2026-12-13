@@ -189,6 +189,12 @@ class DiagnosisFlowTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("-# 🤖 Daily AI diagnosis limit reached (10/day).", text)
             self.assertNotIn("patrons get", text)
 
+    async def test_diagnosis_never_reads_patron_knowledge_whoever_uploads(self) -> None:
+        for roles in ([], [PATRON_ROLE], [TESTER_ROLE], [STAFF_ROLE]):
+            self.sent.edit.reset_mock()
+            agent, _, _ = await self._diagnose(_message(roles=roles))
+            self.assertFalse(agent.await_args.kwargs.get("patron_knowledge", False))
+
     async def test_staff_are_unlimited_and_not_recorded(self) -> None:
         agent, left, record = await self._diagnose(_message(roles=[STAFF_ROLE]), remaining=0)
 

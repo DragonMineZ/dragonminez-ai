@@ -72,6 +72,7 @@ from bulmaai.services.ticket_transcripts import (
     stored_knowledge_filename,
     summarize_ticket,
     ticket_knowledge_filename,
+    ticket_knowledge_name,
 )
 from bulmaai.services.tickets import (
     STATUS_OPEN,
@@ -95,10 +96,12 @@ from bulmaai.utils.forwards import forwarded_content, full_attachments, full_con
 from bulmaai.utils.log_parser import parse_log
 from bulmaai.web.core import Tier, tier_for
 from bulmaai.utils.permissions import (
+    can_read_patron_knowledge,
     can_use_ai_support,
     has_any_allowed_role,
     has_patreon_access_role,
     is_allowed_guild_id,
+    is_patron_audience,
     is_staff,
 )
 
@@ -1751,6 +1754,7 @@ class AITicketsCog(ReloadableCog):
                         context_lines=context_lines,
                         requester_is_staff=member is not None and is_staff(member, settings=settings),
                         channel_kind=channel_kind,
+                        patron_knowledge=await self._patron_knowledge_allowed(channel, member, channel_kind),
                     ))
             except asyncio.CancelledError:
                 raise
@@ -1955,6 +1959,7 @@ class AITicketsCog(ReloadableCog):
                     ],
                     requester_is_staff=False,
                     channel_kind="ticket",
+                    patron_knowledge=can_read_patron_knowledge(member, "ticket", settings),
                 )
         except Exception:
             log.exception("AI first reply failed for new ticket", extra={"channel_id": channel.id})
@@ -3052,6 +3057,32 @@ class AITicketsCog(ReloadableCog):
             log.exception("Failed to build hosted ticket transcript", extra={"channel_id": channel.id})
             return None
 
+    async def _patron_knowledge_allowed(self, channel: Any, member: discord.Member | None, channel_kind: str) -> bool:
+        """can_read_patron_knowledge plus, in a ticket, its owner: whoever asks there, the owner reads the answer, so
+        a staff member's question in a plain member's ticket gets public knowledge only. Unknown owner = no."""
+        settings = self.bot.settings
+        if member is None or not can_read_patron_knowledge(member, channel_kind, settings):
+            return False
+        if channel_kind != "ticket":
+            return True
+        if self._ticket_owners.get(channel.id) is None:
+            await self._is_ticket_owner(channel, member.id)  # fills the owner cache
+        owner_id = self._ticket_owners.get(channel.id)
+        if owner_id is None:
+            return False
+        return owner_id == member.id or is_patron_audience(channel.guild.get_member(owner_id), settings)
+
+    async def _patron_owned(self, channel: discord.TextChannel, owner_id: int | None) -> bool:
+        """Whether the ticket's knowledge doc must be patron-only: its owner is a patron, tester or staff member, or
+        can't be resolved now (left the server, lookup failed), so they may have been told patron-only things."""
+        member = channel.guild.get_member(owner_id) if owner_id is not None else None
+        if member is None and owner_id is not None:
+            try:
+                member = await channel.guild.fetch_member(owner_id)
+            except discord.HTTPException:
+                member = None
+        return member is None or is_patron_audience(member, self.bot.settings)
+
     async def _close_ticket(
         self,
         channel: discord.TextChannel,
@@ -3105,14 +3136,18 @@ class AITicketsCog(ReloadableCog):
             staff_reviewed = any(line.speaker_kind == "staff" for line in lines)
             if summary is not None and summary.knowledge_worthy and staff_reviewed:
                 try:
-                    # A re-close overwrites the doc an earlier close wrote: one knowledge doc per ticket.
-                    filename = await stored_knowledge_filename(channel.id) or ticket_knowledge_filename(
-                        channel.id, closed_at
+                    # A re-close overwrites the doc an earlier close wrote: one knowledge doc per ticket, patron-only
+                    # when its owner may have been told patron-only things (the old name goes if the tier moved it).
+                    stored = await stored_knowledge_filename(channel.id)
+                    filename = ticket_knowledge_name(
+                        stored or ticket_knowledge_filename(channel.id, closed_at),
+                        patron=await self._patron_owned(channel, requester_id),
                     )
                     knowledge_filename = await save_ticket_knowledge(
                         render_knowledge_markdown(summary, lines, closed_at=closed_at),
                         filename=filename,
                         title=summary.title,
+                        replaces=stored,
                     )
                 except Exception:
                     log.exception("Failed to save ticket knowledge", extra={"channel_id": channel.id})

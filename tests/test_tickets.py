@@ -1352,7 +1352,10 @@ class AnswerNewTicketTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         from bulmaai.cogs.ai_tickets import AITicketsCog
 
-        settings = SimpleNamespace(**vars(SETTINGS), ai_support_enabled=True, dev_jar_tester_role_ids=(TESTER_ROLE,))
+        settings = SimpleNamespace(
+            **vars(SETTINGS), ai_support_enabled=True, dev_jar_tester_role_ids=(TESTER_ROLE,),
+            discord_staff_role_ids=(), patreon_access_role_ids=(),
+        )
         self.cog = AITicketsCog(SimpleNamespace(settings=settings, user=SimpleNamespace(id=9)))
         self.cog._send_messages_with_typing = AsyncMock(return_value=True)
         self.cog._ping_escalation_roles = AsyncMock()

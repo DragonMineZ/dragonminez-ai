@@ -30,11 +30,49 @@ class KnowledgeTests(unittest.IsolatedAsyncioTestCase):
         sql, *args = fake.fetch.await_args.args
         self.assertIn("websearch_to_tsquery('english', $1)", sql)
         self.assertIn("ts_rank_cd(tsv, q) DESC", sql)
-        self.assertEqual(args, ["cómo or subo or el or ki", 5, knowledge.SEARCH_TEXT_CHARS])
+        self.assertEqual(args, ["cómo or subo or el or ki", 5, knowledge.SEARCH_TEXT_CHARS, False, "patron--%"])
         self.assertEqual(hits[0]["filename"], "wiki-Ki.md")
         self.assertEqual(hits[0]["url"], "https://wiki.dragonminez.com/wiki/Ki")
         self.assertEqual(len(hits[0]["text"]), 1500)
         self.assertEqual(hits[1], {"filename": "ticket-1.md", "title": "", "url": None, "text": "Reinstall Forge."})
+
+    async def test_patron_docs_are_filtered_in_sql_before_the_limit_by_default(self) -> None:
+        fake = pool(fetch=[])
+
+        await knowledge.search("ki", 5, pool=fake)
+
+        sql, *args = fake.fetch.await_args.args
+        where = sql.index("WHERE")
+        self.assertIn("($4::boolean OR filename NOT LIKE $5)", sql[where:sql.index("ORDER BY")])
+        self.assertLess(sql.index("filename NOT LIKE $5"), sql.index("LIMIT $2"))
+        self.assertEqual(args[3:], [False, "patron--%"])
+        self.assertNotIn("patron--", sql)  # a parameter, never formatted into the SQL
+
+    async def test_include_patron_lets_patron_docs_through(self) -> None:
+        rows = [
+            {"filename": "patron--dmz30-commands.md", "title": "Commands", "url": None, "text": "beta commands"},
+            {"filename": "wiki-Ki.md", "title": "Ki", "url": None, "text": "ki"},
+        ]
+        fake = pool(fetch=rows)
+
+        hits = await knowledge.search("commands", 5, pool=fake, include_patron=True)
+
+        self.assertEqual(fake.fetch.await_args.args[4], True)
+        self.assertEqual([hit["filename"] for hit in hits], ["patron--dmz30-commands.md", "wiki-Ki.md"])
+
+    async def test_a_patron_row_that_slips_past_the_sql_is_still_dropped_by_default(self) -> None:
+        fake = pool(fetch=[
+            {"filename": "patron--x.md", "title": "X", "url": None, "text": "x"},
+            {"filename": "wiki-Ki.md", "title": "Ki", "url": None, "text": "ki"},
+        ])
+
+        hits = await knowledge.search("ki", 5, pool=fake)
+
+        self.assertEqual([hit["filename"] for hit in hits], ["wiki-Ki.md"])
+
+    def test_like_prefix_escapes_like_wildcards(self) -> None:
+        self.assertEqual(knowledge._like_prefix("patron--"), "patron--%")
+        self.assertEqual(knowledge._like_prefix("a_b%c\\"), "a\\_b\\%c\\\\%")
 
     async def test_blank_query_skips_the_db(self) -> None:
         fake = pool()

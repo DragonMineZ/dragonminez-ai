@@ -4,7 +4,7 @@ import time
 import unittest
 from datetime import timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 # cogs.moderation imports services.mod_actions, whose import chain (mod_cases -> database.db)
 # calls load_settings() at import time; these need to exist regardless of test run/discovery order.
@@ -15,7 +15,7 @@ os.environ.setdefault("GH_APP_PRIVATE_KEY_PEM", "dummy-github-key")
 import discord
 from discord.components import _component_factory
 
-from bulmaai.cogs.moderation import _HUMAN_SHAPED_REASONS, _WARN_REASONS, ModerationCog, _Incident
+from bulmaai.cogs.moderation import _HUMAN_SHAPED_REASONS, _WARN_REASONS, ModerationCog, _Incident, edit_added_files
 from bulmaai.services.mod_actions import ActionResult
 from bulmaai.services.moderation import ImagePost, ModerationAction, ModerationDecision
 from bulmaai.ui.mod_views import QUICK
@@ -36,7 +36,9 @@ class FakeAttachment:
         url: str = "https://cdn.discordapp.com/scam.png",
         proxy_url: str = "https://media.discordapp.net/scam.png",
         size: int = 1024,
+        attachment_id: int = 0,
     ) -> None:
+        self.id = attachment_id
         self.filename = filename
         self.content_type = content_type
         self.width = width
@@ -539,7 +541,8 @@ class ScamImageAiTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
-    """A hijacked older member posting known scam images, through _inspect_message."""
+    """A hijacked older member posting known scam images, or editing them into a plain message, through
+    _inspect_message / on_raw_message_edit."""
 
     def setUp(self) -> None:
         from unittest.mock import MagicMock
@@ -553,29 +556,53 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
         author.guild_permissions = SimpleNamespace(administrator=False, mention_everyone=False)
         author.timeout_for = AsyncMock()
         self.author = author
-        cog = _make_cog(moderation_enabled=True, moderation_scam_images_enforce=True, moderation_filter_rules="")
+        cog = _make_cog(
+            moderation_enabled=True,
+            moderation_scam_images_enforce=True,
+            moderation_filter_rules="",
+            moderation_scam_image_ai_enabled=False,
+        )
         cog._state, cog._phishdestroy, cog._scam_ai_tasks = ModerationState(), None, set()
         cog._is_exempt = lambda *_: False
         cog._decision_config = lambda *_: ModerationConfig()
         self.cog = cog
 
     def post(self, message_id: int, channel_id: int, *sizes: int):
-        attachments = [FakeAttachment(size=size, url=f"https://cdn.discordapp.com/{size}.png") for size in sizes]
+        attachments = [
+            FakeAttachment(
+                size=size, url=f"https://cdn.discordapp.com/{size}.png", attachment_id=message_id * 100 + position
+            )
+            for position, size in enumerate(sizes)
+        ]
         message = _make_message(message_id, self.guild, self.author, channel_id=channel_id, attachments=attachments)
         message.content, message.raw_mentions, message.raw_role_mentions = "Bro,", [], []
+        message.edited_at = None
+        message.created_at = discord.utils.utcnow()
         return message
 
-    async def inspect(self, *messages) -> None:
+    @staticmethod
+    def edit(after, before=None):
+        """The raw edit event for `after`; `before` is the cached original (None = not in the cache)."""
+        after.edited_at = discord.utils.utcnow()
+        return SimpleNamespace(new_message=after, cached_message=before)
+
+    async def inspect(self, *events) -> None:
         with (
             patch("bulmaai.services.scam_images.is_empty", return_value=False),
-            patch("bulmaai.services.scam_images.hash_variants", AsyncMock(return_value=(0x0F0F0F0F0F0F0F0F,))),
+            patch(
+                "bulmaai.services.scam_images.hash_variants", AsyncMock(return_value=(0x0F0F0F0F0F0F0F0F,))
+            ) as hashed,
             patch.dict("bulmaai.services.scam_images._hashes", {7: 0x0F0F0F0F0F0F0F0F}, clear=True),
             patch("bulmaai.services.scam_images.note_hit", AsyncMock()),
             patch("bulmaai.services.automod_hits.record_hit", AsyncMock(return_value=42)),
             patch("bulmaai.services.automod_hits.update_hit", AsyncMock()),
         ):
-            for message in messages:
-                await self.cog._inspect_message(message)
+            self.hashed = hashed
+            for event in events:
+                if hasattr(event, "new_message"):
+                    await self.cog.on_raw_message_edit(event)
+                else:
+                    await self.cog._inspect_message(event)
 
     def incident(self):
         return self.cog._incidents[(self.guild.id, self.author.id)]
@@ -603,6 +630,136 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
 
         self.author.timeout_for.assert_awaited_once()
         self.assertIn("in an image burst", self.incident().decision.details)
+
+    async def test_a_known_scam_edited_into_a_plain_message_is_deleted(self) -> None:
+        plain = self.post(1, 10)
+        await self.inspect(plain)
+        plain.delete.assert_not_awaited()
+
+        after = self.post(1, 10, 2048)
+        await self.inspect(self.edit(after, before=plain))
+
+        after.delete.assert_awaited_once()
+
+    async def test_a_known_scam_edited_into_an_uncached_message_is_deleted(self) -> None:
+        after = self.post(1, 10, 2048)
+
+        await self.inspect(self.edit(after, before=None))
+
+        after.delete.assert_awaited_once()
+
+    async def test_known_scams_edited_into_two_channels_time_the_account_out(self) -> None:
+        first, second = self.post(1, 10), self.post(2, 11)
+        await self.inspect(first, second)
+
+        await self.inspect(self.edit(self.post(1, 10, 2048), before=first))
+        self.author.timeout_for.assert_not_awaited()
+        await self.inspect(self.edit(self.post(2, 11, 2048), before=second))
+
+        self.author.timeout_for.assert_awaited_once()
+        self.assertIn("posted in 2 channels", self.incident().decision.details)
+
+    async def test_an_edit_that_adds_unknown_images_goes_to_the_ai_check(self) -> None:
+        self.cog._scam_ai_targets = MagicMock(return_value=["image"])
+        self.cog._scam_ai_check = AsyncMock()
+        after = self.post(1, 10, 2048)
+
+        with patch("bulmaai.services.scam_images.match_any", return_value=None):
+            await self.inspect(self.edit(after, before=None))
+        await asyncio.sleep(0)
+
+        self.cog._scam_ai_targets.assert_called_once()
+        self.cog._scam_ai_check.assert_awaited_once()
+        self.assertEqual(self.cog._scam_ai_check.await_args.kwargs["spread"], 1)
+        after.delete.assert_not_awaited()
+
+    async def test_a_typo_fix_on_an_image_message_is_not_checked_as_a_new_post(self) -> None:
+        self.cog._scam_ai_targets = MagicMock(return_value=["image"])
+        original = self.post(1, 10, 2048)
+        after = self.post(1, 10)
+        after.attachments, after.content = original.attachments, "Bro, fixed"
+
+        await self.inspect(self.edit(after, before=original))
+
+        self.hashed.assert_not_awaited()
+        self.cog._scam_ai_targets.assert_not_called()
+        after.delete.assert_not_awaited()
+
+    async def test_edits_that_add_images_count_toward_an_image_burst(self) -> None:
+        self.cog._confirm_then_apply_image_burst = AsyncMock()
+        first, second = self.post(1, 10), self.post(2, 11)
+        await self.inspect(first, second)
+
+        with patch("bulmaai.services.scam_images.match_any", return_value=None):
+            await self.inspect(self.edit(self.post(1, 10, 100, 200), before=first))
+            self.cog._confirm_then_apply_image_burst.assert_not_awaited()
+            await self.inspect(self.edit(self.post(2, 11, 300, 400), before=second))
+
+        self.cog._confirm_then_apply_image_burst.assert_awaited_once()
+
+    async def test_a_files_edit_does_not_count_its_text_a_second_time(self) -> None:
+        from bulmaai.services.moderation import ModerationConfig
+
+        self.cog._decision_config = lambda *_: ModerationConfig(fast_message_count=8)
+        plain = self.post(1, 10)
+        await self.inspect(plain)
+        key = (self.guild.id, self.author.id)
+        self.assertEqual(len(self.cog._state.fast_message_events[key]), 1)
+
+        await self.inspect(self.edit(self.post(1, 10, 2048), before=plain))
+
+        self.assertEqual(len(self.cog._state.fast_message_events[key]), 1)
+
+    async def test_an_old_uncached_message_being_touched_up_is_not_checked_as_a_new_post(self) -> None:
+        after = self.post(1, 10, 2048)
+        after.created_at = discord.utils.utcnow() - timedelta(hours=1)
+
+        await self.inspect(self.edit(after, before=None))
+
+        self.hashed.assert_not_awaited()
+        after.delete.assert_not_awaited()
+
+    async def test_an_embed_update_of_a_never_edited_message_is_not_checked_as_a_new_post(self) -> None:
+        after = self.post(1, 10, 2048)
+        event = SimpleNamespace(new_message=after, cached_message=None)
+
+        await self.inspect(event)
+
+        self.hashed.assert_not_awaited()
+        after.delete.assert_not_awaited()
+
+
+class EditAddedFilesTests(unittest.TestCase):
+    @staticmethod
+    def message(*ids: int, edited: bool = True, age_seconds: float = 5):
+        attachments = [FakeAttachment(attachment_id=i) for i in ids]
+        return SimpleNamespace(
+            attachments=attachments,
+            edited_at=object() if edited else None,
+            created_at=discord.utils.utcnow() - timedelta(seconds=age_seconds),
+        )
+
+    def test_cached_original_decides_by_attachment_id(self) -> None:
+        def check(before, after) -> bool:
+            return edit_added_files(before, after, max_age=600)
+
+        self.assertTrue(check(self.message(), self.message(7)))
+        self.assertTrue(check(self.message(1), self.message(1, 2)))
+        self.assertTrue(check(self.message(1), self.message(2)))
+        self.assertFalse(check(self.message(1, 2), self.message(1, 2)))
+        self.assertFalse(check(self.message(1, 2), self.message(1)))
+        self.assertFalse(check(self.message(), self.message()))
+        self.assertTrue(check(self.message(), self.message(7, age_seconds=86400)))
+
+    def test_without_the_original_a_young_edited_message_with_files_counts(self) -> None:
+        def check(after) -> bool:
+            return edit_added_files(None, after, max_age=600)
+
+        self.assertTrue(check(self.message(5)))
+        self.assertTrue(check(self.message(5, age_seconds=599)))
+        self.assertFalse(check(self.message()))
+        self.assertFalse(check(self.message(5, edited=False)))
+        self.assertFalse(check(self.message(5, age_seconds=601)))
 
 
 class ScamImageReasonClassificationTests(unittest.TestCase):

@@ -111,6 +111,18 @@ def scam_check_applies(decision: ModerationDecision, *, enforcing: bool) -> bool
     )
 
 
+def edit_added_files(before: discord.Message | None, after: discord.Message, *, max_age: float) -> bool:
+    """Discord's API (not its client) can append files to an edit: hijacked accounts send "." and edit the scam
+    screenshots in. Without the cached original there's nothing to diff, so a message that was edited, holds files
+    and is younger than `max_age` seconds counts; an embed-only update of a never-edited message has no edited_at,
+    and an old message being touched up (typo, alt text, pin) is left alone.
+    ponytail: an uncached edit after max_age slips through; widen max_age if spammers start waiting."""
+    if before is not None:
+        return bool({a.id for a in after.attachments} - {a.id for a in before.attachments})
+    young = discord.utils.utcnow() - after.created_at <= timedelta(seconds=max_age)
+    return bool(after.attachments) and after.edited_at is not None and young
+
+
 def scam_spray(decision: ModerationDecision, channels: int, *, burst: bool = False) -> ModerationDecision:
     """A scam being deleted whose images went to SCAM_SPRAY_CHANNELS+ channels (a hijacked account) or that came in
     an image burst times the author out and purges their recent messages, like a confirmed image burst.
@@ -991,7 +1003,19 @@ class ModerationCog(ReloadableCog):
         hashes = await asyncio.gather(*(scam_images.hash_attachment(attachment) for attachment in attachments))
         return tuple(dict.fromkeys(value for value in hashes if value is not None))
 
-    async def _inspect_message(self, message: discord.Message, *, is_edit: bool = False) -> None:
+    def _state_for(self, *, is_edit: bool, new_files: bool) -> ModerationState:
+        if not is_edit:
+            return self._state
+        if not new_files:
+            return ModerationState()
+        # A files edit is one more image post; its text was already counted when the message was posted.
+        return ModerationState(
+            image_events=self._state.image_events, image_message_events=self._state.image_message_events
+        )
+
+    async def _inspect_message(
+        self, message: discord.Message, *, is_edit: bool = False, new_files: bool = False
+    ) -> None:
         settings = self._settings()
         if not settings.moderation_enabled or message.author.bot:
             return
@@ -1004,16 +1028,26 @@ class ModerationCog(ReloadableCog):
         if signal is None:
             return
 
-        if not is_edit:
+        # An edit that put files on a message is a new image post (the "." then edit-in-the-screenshots spam);
+        # any other edit only re-checks the text, so fixing a typo is never counted or punished twice.
+        fresh = not is_edit or new_files
+        if new_files:
+            log.info(
+                "Edit added files",
+                extra={
+                    "event": "moderation_edit_added_files",
+                    "user_id": message.author.id,
+                    "channel_id": message.channel.id,
+                },
+            )
+        if fresh:
             self._record_recent_channel(message)
             self._record_image_post(message, signal)
         off = self._filters_off(message)
         decision = evaluate_message(
             signal,
             self._decision_config(off),
-            # Edits only re-check content (a link edited in); counting them toward
-            # bursts again would double-count and punish someone fixing a typo.
-            ModerationState() if is_edit else self._state,
+            self._state_for(is_edit=is_edit, new_files=new_files),
             now=time.monotonic(),
         )
         if decision.action is ModerationAction.ALLOW:
@@ -1022,8 +1056,8 @@ class ModerationCog(ReloadableCog):
                 decision = phishdestroy_decision
 
         scam_hash_value: int | None = None
-        spread = 0 if is_edit else self._spread_channels(signal)
-        if not is_edit and scam_check_applies(decision, enforcing=self._settings().moderation_scam_images_enforce):
+        spread = self._spread_channels(signal) if fresh else 0
+        if fresh and scam_check_applies(decision, enforcing=self._settings().moderation_scam_images_enforce):
             scam_hit = await self._evaluate_scam_images(message, off)
             if scam_hit is not None:
                 # The burst skips its settle delay here, so it must already pass the burst's second look.
@@ -1045,7 +1079,7 @@ class ModerationCog(ReloadableCog):
             incident = self._incidents.get((message.guild.id, message.author.id))
             if incident is not None:
                 await self._add_image_hashes(incident, (scam_hash_value,))
-        elif not is_edit and decision.action is ModerationAction.ALLOW:
+        elif fresh and decision.action is ModerationAction.ALLOW:
             attachments = self._scam_ai_targets(message, off, spread=spread)
             if attachments:
                 task = asyncio.create_task(self._scam_ai_check(message, attachments, spread=spread))
@@ -1301,7 +1335,10 @@ class ModerationCog(ReloadableCog):
             before is not None and before.content == after.content and before.attachments == after.attachments
         ):
             return
-        await self._inspect_message(after, is_edit=True)
+        new_files = edit_added_files(
+            before, after, max_age=self._settings().moderation_image_burst_purge_seconds
+        )
+        await self._inspect_message(after, is_edit=True, new_files=new_files)
 
 
 def setup(bot: discord.Bot):

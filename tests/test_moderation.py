@@ -272,7 +272,7 @@ class ModerationIncidentTests(unittest.IsolatedAsyncioTestCase):
         async def resolve_log_channel():
             return LogChannel()
 
-        async def record_case(message, decision, *, timed_out):
+        async def record_case(message, decision, *, timed_out, action=None):
             test.cases.append(decision.action.value)
 
         cog._resolve_log_channel = resolve_log_channel

@@ -590,6 +590,7 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
         cog._state, cog._phishdestroy, cog._scam_ai_tasks = ModerationState(), None, set()
         cog._is_exempt = lambda *_: False
         cog._decision_config = lambda *_: ModerationConfig()
+        cog._remove_scammer = AsyncMock(return_value=("softban", "softbanned, DM sent"))
         self.cog = cog
 
     def post(self, message_id: int, channel_id: int, *sizes: int):
@@ -632,15 +633,16 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
     def incident(self):
         return self.cog._incidents[(self.guild.id, self.author.id)]
 
-    async def test_known_scam_reposted_in_a_second_channel_times_the_hijacked_account_out(self) -> None:
+    async def test_known_scam_reposted_in_a_second_channel_softbans_the_hijacked_account(self) -> None:
         first = self.post(1, 10, 2048)
         await self.inspect(first)
         first.delete.assert_awaited_once()
-        self.author.timeout_for.assert_not_awaited()
+        self.cog._remove_scammer.assert_not_awaited()
 
         await self.inspect(self.post(2, 11, 2048))
 
-        self.author.timeout_for.assert_awaited_once()
+        self.cog._remove_scammer.assert_awaited_once()
+        self.author.timeout_for.assert_not_awaited()
         self.assertEqual(self.incident().decision.action, ModerationAction.TIMEOUT)
         self.assertIn("posted in 2 channels", self.incident().decision.details)
 
@@ -650,10 +652,11 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
         self.author.timeout_for.assert_not_awaited()
         self.assertEqual(self.incident().decision.action, ModerationAction.DELETE)
 
-    async def test_a_known_scam_in_a_confirmed_burst_times_out_at_once(self) -> None:
+    async def test_a_known_scam_in_a_confirmed_burst_softbans_at_once(self) -> None:
         await self.inspect(self.post(1, 10, 100, 200), self.post(2, 11, 300))
 
-        self.author.timeout_for.assert_awaited_once()
+        self.cog._remove_scammer.assert_awaited_once()
+        self.author.timeout_for.assert_not_awaited()
         self.assertIn("in an image burst", self.incident().decision.details)
 
     async def test_a_known_scam_edited_into_a_plain_message_is_deleted(self) -> None:
@@ -673,15 +676,16 @@ class ScamSprayEndToEndTests(unittest.IsolatedAsyncioTestCase):
 
         after.delete.assert_awaited_once()
 
-    async def test_known_scams_edited_into_two_channels_time_the_account_out(self) -> None:
+    async def test_known_scams_edited_into_two_channels_softban_the_account(self) -> None:
         first, second = self.post(1, 10), self.post(2, 11)
         await self.inspect(first, second)
 
         await self.inspect(self.edit(self.post(1, 10, 2048), before=first))
-        self.author.timeout_for.assert_not_awaited()
+        self.cog._remove_scammer.assert_not_awaited()
         await self.inspect(self.edit(self.post(2, 11, 2048), before=second))
 
-        self.author.timeout_for.assert_awaited_once()
+        self.cog._remove_scammer.assert_awaited_once()
+        self.author.timeout_for.assert_not_awaited()
         self.assertIn("posted in 2 channels", self.incident().decision.details)
 
     async def test_an_edit_that_adds_unknown_images_goes_to_the_ai_check(self) -> None:
@@ -1069,3 +1073,46 @@ class ImageAlertPreviewTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RemoveScammerTests(unittest.IsolatedAsyncioTestCase):
+    """A scam spray softbans after a recovery DM with a rejoin link; no DM means a permanent ban."""
+
+    def setUp(self) -> None:
+        self.calls: list[str] = []
+        me = SimpleNamespace(guild_permissions=SimpleNamespace(ban_members=True), top_role=Role(5))
+        self.guild = SimpleNamespace(id=1, name="DMZ", me=me, owner_id=999)
+        self.guild.ban = AsyncMock(side_effect=lambda *a, **k: self.calls.append("ban"))
+        self.guild.unban = AsyncMock(side_effect=lambda *a, **k: self.calls.append("unban"))
+        author = SimpleNamespace(id=3, top_role=Role(1), guild=self.guild, timeout_for=AsyncMock())
+        author.guild_permissions = SimpleNamespace(administrator=False)
+        self.message = SimpleNamespace(author=author, guild=self.guild, channel=SimpleNamespace())
+        self.cog = _make_cog(appeals_invite_url="https://discord.gg/dmz")
+        self.decision = SimpleNamespace(reason="scam_image")
+
+    async def remove(self, dm_sent: bool):
+        async def dm(member, text, button):
+            self.calls.append("dm")
+            self.text = text
+            return dm_sent
+
+        with (
+            patch("bulmaai.cogs.moderation.user_language", return_value="en"),
+            patch("bulmaai.services.mod_actions._dm", dm),
+        ):
+            return await self.cog._remove_scammer(self.message, self.decision)
+
+    async def test_dm_goes_out_before_the_softban_with_a_rejoin_link(self) -> None:
+        action, status = await self.remove(dm_sent=True)
+
+        self.assertEqual(action, "softban")
+        self.assertEqual(self.calls, ["dm", "ban", "unban"])
+        self.assertIn("https://discord.gg/dmz", self.text)
+        self.assertIn("recover", self.text)
+
+    async def test_closed_dms_mean_a_permanent_ban(self) -> None:
+        action, status = await self.remove(dm_sent=False)
+
+        self.assertEqual(action, "ban")
+        self.assertEqual(self.calls, ["dm", "ban"])
+        self.assertIn("DMs closed", status)

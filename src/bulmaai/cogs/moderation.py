@@ -41,6 +41,7 @@ from bulmaai.ui.mod_cards import ALERT_HANDLED_ID, ALERT_SUMMARY_ID, alert_card,
 from bulmaai.ui.mod_views import quick_action_buttons
 from bulmaai.utils.forwards import full_attachments, full_content
 from bulmaai.utils.lifecycle import ReloadableCog
+from bulmaai.utils.i18n import t, table, user_language
 from bulmaai.utils.permissions import is_admin, is_staff
 
 
@@ -69,6 +70,35 @@ SCAM_AI_WINDOW_SECONDS = 600
 SCAM_SHAPE_MAX_WORDS = 5
 # A scam being deleted whose images this author also posted in another channel is a hijacked account spraying.
 SCAM_SPRAY_CHANNELS = 2
+# A scam spray is a hijacked account: it is softbanned after a DM telling the owner how to recover it and rejoin;
+# when the DM can't be delivered it is banned outright.
+SCAM_REASONS = frozenset({"scam_image", SCAM_AI_REASON})
+SCAM_INVITE_MAX_AGE_SECONDS = 7 * 86400
+SCAM_DM = table({
+    "en": {"body": (
+        "### Your account was removed from **{guild}**\n"
+        "It posted scam images, so it was most likely hijacked. We kicked it and removed its recent messages.\n"
+        "**To recover it:** change your password, turn on two-factor authentication, and in User Settings → Devices "
+        "log out of every device you don't recognize. If you can't get back in, go to https://dis.gd/support.\n"
+        "We hope you get your account back soon. Once it's safe, you're welcome back: {invite}"
+    )},
+    "es": {"body": (
+        "### Tu cuenta fue removida de **{guild}**\n"
+        "Publicó imágenes de estafa, así que lo más probable es que la hayan hackeado. La expulsamos y borramos sus "
+        "mensajes recientes.\n"
+        "**Para recuperarla:** cambia tu contraseña, activa la autenticación en dos pasos y en Ajustes de usuario → "
+        "Dispositivos cierra sesión en todos los que no reconozcas. Si no puedes entrar, ve a https://dis.gd/support.\n"
+        "Esperamos que recuperes tu cuenta pronto. Cuando esté segura, puedes volver: {invite}"
+    )},
+    "pt": {"body": (
+        "### Sua conta foi removida de **{guild}**\n"
+        "Ela postou imagens de golpe, então provavelmente foi hackeada. Nós a expulsamos e apagamos as mensagens "
+        "recentes dela.\n"
+        "**Para recuperá-la:** troque sua senha, ative a autenticação em dois fatores e em Configurações de usuário → "
+        "Dispositivos saia de todos os que você não reconhece. Se não conseguir entrar, acesse https://dis.gd/support.\n"
+        "Esperamos que você recupere sua conta logo. Quando estiver segura, pode voltar: {invite}"
+    )},
+})
 # ponytail: fixed 10-minute timeout for a human escalated by repeated content-filter hits;
 # spam-bot-shaped incidents (image/link burst, cross-channel duplicate_spam) keep the long one.
 HUMAN_ESCALATION_TIMEOUT_SECONDS = 600
@@ -125,8 +155,8 @@ def edit_added_files(before: discord.Message | None, after: discord.Message, *, 
 
 def scam_spray(decision: ModerationDecision, channels: int, *, burst: bool = False) -> ModerationDecision:
     """A scam being deleted whose images went to SCAM_SPRAY_CHANNELS+ channels (a hijacked account) or that came in
-    an image burst times the author out and purges their recent messages, like a confirmed image burst.
-    Alerts (shadow mode, unsure AI reads) stay alerts."""
+    an image burst escalates to TIMEOUT, which _apply_decision turns into a softban (or a ban without a DM) for
+    scam reasons. Alerts (shadow mode, unsure AI reads) stay alerts."""
     if decision.action is not ModerationAction.DELETE:
         return decision
     if burst:
@@ -620,7 +650,14 @@ class ModerationCog(ReloadableCog):
                 await self._send_delete_notice(message, incident.decision)
 
         timed_out = False
-        if run_timeout:
+        case_action = None
+        if run_timeout and incident.decision.reason in SCAM_REASONS:
+            case_action, incident.timeout_status = await self._remove_scammer(message, incident.decision)
+            if case_action is not None and incident.hit_id is not None:
+                await self._update_hit_best_effort(incident.hit_id, action=case_action)
+            if incident.decision.purge:
+                incident.removed |= await self._purge_recent_messages(message, incident.decision)
+        elif run_timeout:
             timed_out, incident.timeout_status = await self._timeout_member(message, incident.decision)
             incident.timed_out = incident.timed_out or timed_out
             if incident.decision.purge:
@@ -642,7 +679,7 @@ class ModerationCog(ReloadableCog):
         else:
             self._schedule_log_update(incident)
         if is_new or run_timeout:
-            await self._record_case(message, incident.decision, timed_out=timed_out)
+            await self._record_case(message, incident.decision, timed_out=timed_out, action=case_action)
         return timed_out
 
     def _everyone_ping_strike_due(self, message: discord.Message) -> bool:
@@ -734,7 +771,9 @@ class ModerationCog(ReloadableCog):
             )
         return False
 
-    async def _record_case(self, message: discord.Message, decision: ModerationDecision, *, timed_out: bool) -> None:
+    async def _record_case(
+        self, message: discord.Message, decision: ModerationDecision, *, timed_out: bool, action: str | None = None
+    ) -> None:
         """Best-effort entry in the panel's case log; automod keeps working if the DB is down."""
         duration_seconds = None
         if timed_out:
@@ -743,7 +782,7 @@ class ModerationCog(ReloadableCog):
             await mod_cases.record_case(
                 guild_id=message.guild.id,
                 user_id=message.author.id,
-                action=decision.action.value,
+                action=action or decision.action.value,
                 reason=(decision.details or decision.reason)[:500],
                 duration_seconds=duration_seconds,
                 source="automod",
@@ -755,14 +794,15 @@ class ModerationCog(ReloadableCog):
             )
 
     @staticmethod
-    def _timeout_blocker(member: discord.Member) -> str | None:
-        """Why Discord would reject the timeout, checked up front instead of eating a 403."""
+    def _timeout_blocker(member: discord.Member, permission: str = "moderate_members") -> str | None:
+        """Why Discord would reject the timeout (or, with permission="ban_members", the ban), checked up front
+        instead of eating a 403."""
         guild = getattr(member, "guild", None)
         me = getattr(guild, "me", None)
         if me is None:
             return None
-        if not me.guild_permissions.moderate_members:
-            return "bot lacks Moderate Members"
+        if not getattr(me.guild_permissions, permission):
+            return f"bot lacks {permission.replace('_', ' ').title()}"
         if getattr(getattr(member, "guild_permissions", None), "administrator", False):
             return "member has Administrator"
         if member.id == guild.owner_id:
@@ -770,6 +810,47 @@ class ModerationCog(ReloadableCog):
         if member.top_role >= me.top_role:
             return "member's top role is not below the bot's"
         return None
+
+    async def _scam_invite(self, message: discord.Message) -> str:
+        """The link a softbanned scammer rejoins with: appeals_invite_url, else a one-use 7-day invite to the channel."""
+        url = getattr(self._settings(), "appeals_invite_url", "")
+        if url:
+            return url
+        try:
+            invite = await message.channel.create_invite(
+                max_age=SCAM_INVITE_MAX_AGE_SECONDS, max_uses=1, unique=True, reason="BulmaAI: scam softban rejoin link"
+            )
+            return invite.url
+        except (discord.HTTPException, AttributeError):
+            log.warning("Couldn't make a rejoin invite", exc_info=True, extra={"event": "moderation_scam_invite_failed"})
+            return ""
+
+    async def _remove_scammer(self, message: discord.Message, decision: ModerationDecision) -> tuple[str | None, str]:
+        """A hijacked account posting scams: DM the owner how to recover it plus a rejoin link first, then softban
+        (ban + unban, a day of messages deleted). If the DM can't be delivered, ban for good.
+        Returns the action taken (None when skipped or failed) and the status for the alert card."""
+        member = message.author
+        guild = message.guild
+        extra = {"guild_id": getattr(guild, "id", None), "user_id": member.id}
+        if getattr(member, "timeout_for", None) is None:
+            return None, "skipped: not a member"
+        blocker = self._timeout_blocker(member, "ban_members")
+        if blocker:
+            log.warning("Cannot ban scammer: %s", blocker, extra={"event": "moderation_ban_forbidden", **extra})
+            return None, f"skipped: {blocker}"
+        language = user_language(member, self._settings(), client=self.bot)
+        text = t(SCAM_DM, "body", language, guild=guild.name, invite=await self._scam_invite(message))
+        dm_sent = await mod_actions._dm(member, text, None)
+        reason = f"BulmaAI moderation: {decision.reason}" + ("" if dm_sent else " (DMs closed)")
+        try:
+            await guild.ban(member, delete_message_seconds=mod_actions.SOFTBAN_DELETE_SECONDS, reason=reason)
+            if not dm_sent:
+                return "ban", "banned (DMs closed)"
+            await guild.unban(member, reason=reason)
+            return "softban", "softbanned, DM sent"
+        except discord.HTTPException:
+            log.exception("Failed to ban scammer", extra={"event": "moderation_ban_failed", **extra})
+            return None, "failed"
 
     async def _timeout_member(self, message: discord.Message, decision: ModerationDecision) -> tuple[bool, str]:
         member = message.author

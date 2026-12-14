@@ -1041,26 +1041,40 @@ class ModerationCog(ReloadableCog):
             )
             return
         decision = replace(decision, details=f"{decision.details} ({confirmed_by})")
-        # Hash before enforcing: enforcement purges these messages, and a purged message's
+        # Read and hash before enforcing: enforcement purges these messages, and a purged message's
         # attachments may no longer be reachable.
-        image_hashes = await self._hash_flagged_images(messages)
+        verdict = await self._burst_scam_verdict(messages)
+        if verdict is not None and verdict[0].action is ModerationAction.DELETE:
+            scam, values = verdict
+            decision = replace(scam, action=ModerationAction.TIMEOUT, details=f"{scam.details}, in an image burst ({confirmed_by})")
+            image_hashes = values
+        else:
+            image_hashes = await self._hash_flagged_images(messages)
         for flagged in messages:
             await self._apply_decision(flagged, decision)
-        if image_hashes:
-            incident = self._incidents.get(key)
-            if incident is not None:
-                await self._add_image_hashes(incident, image_hashes)
-                if incident.timed_out and incident.hit_id is not None and incident.image_hashes:
-                    await self._auto_learn(incident)
-                    return
-        # Nothing learned (hashing failed, no hit row, or no timeout): say so, the card keeps its buttons.
-        log.warning(
-            "Image burst images were not auto-learned",
-            extra={"event": "automod_auto_learn_skipped", "user_id": key[1], "hashed": len(image_hashes)},
-        )
+        incident = self._incidents.get(key)
+        if incident is None or not image_hashes:
+            return
+        await self._add_image_hashes(incident, image_hashes)
+        # Only a burst the AI is sure shows a scam is learned; any other burst keeps "Delete & learn" for staff.
+        if decision.reason == SCAM_AI_REASON and incident.hit_id is not None and incident.image_hashes:
+            await self._auto_learn(incident)
+
+    async def _burst_scam_verdict(
+        self, messages: list[discord.Message]
+    ) -> tuple[ModerationDecision, tuple[int, ...]] | None:
+        """A confirmed image burst is how scam sprays look, so its images always get the AI's read (no per-member cap
+        or scam-shape gate: once per burst), unless the AI check is off or paused."""
+        settings = self._settings()
+        if not settings.moderation_scam_image_ai_enabled or ai_budget.is_paused(settings):
+            return None
+        if SCAM_AI_REASON in self._filters_off(messages[0]):
+            return None
+        attachments = [a for flagged in messages for a in full_attachments(flagged) if scam_images.is_hashable(a)]
+        return await self._ai_scam_verdict(attachments) if attachments else None
 
     async def _auto_learn(self, incident: "_Incident") -> None:
-        """A confirmed burst that earned a timeout is scam spam: learn its images now and drop the
+        """A sure AI scam read (alone or in a confirmed burst): learn its images now and drop the
         "Delete & learn" button (the purge already deleted the messages). "False positive" unlearns them."""
         try:
             incident.auto_learned = await automod_hits.auto_learn(
@@ -1201,33 +1215,43 @@ class ModerationCog(ReloadableCog):
         self._scam_ai_reads[message.author.id] = [*reads, now]
         return attachments[: scam_images.AI_MAX_IMAGES]
 
-    async def _scam_ai_check(self, message: discord.Message, attachments: list, *, spread: int = 0) -> None:
-        """A sure scam read (SCAM_AI_AUTO_CONFIDENCE) is deleted and its images learned at once; when the same images
-        went to other channels too (spread), the account is also timed out and purged (scam_spray). A likely one
-        only alerts, and Bulma reacts on the message: a staff member's 🗑️ deletes and learns it, ✅ dismisses it
-        (cogs/mod_interactions.on_raw_reaction_add), same as the alert's buttons."""
+    async def _ai_scam_verdict(self, attachments: list) -> tuple[ModerationDecision, tuple[int, ...]] | None:
+        """The AI's read of up to scam_images.AI_MAX_IMAGES images: None when it isn't at least
+        SCAM_AI_MIN_CONFIDENCE sure they show a scam; else a scam_image_ai DELETE (sure) or ALERT decision and the
+        hashes of the images it names (all when it names none), so a real screenshot posted alongside isn't learned.
+        Hashed from the fetched copies, since a delete may take the originals away."""
         try:
             previews = await asyncio.gather(
-                *(scam_images.fetch_preview(attachment) for attachment in attachments), return_exceptions=True
+                *(scam_images.fetch_preview(attachment) for attachment in attachments[: scam_images.AI_MAX_IMAGES]),
+                return_exceptions=True,
             )
             images = [data for data in previews if isinstance(data, bytes) and data]
             read = await scam_images.ai_read(images, model=self._settings().ai_vision_model) if images else None
         except Exception:
             log.info("Scam image AI read failed", exc_info=True, extra={"event": "scam_image_ai_failed"})
-            return
+            return None
         if read is None or not read.scam or read.confidence < SCAM_AI_MIN_CONFIDENCE:
-            return
-        sure = read.confidence >= SCAM_AI_AUTO_CONFIDENCE
-        # Only the images the AI says show the scam (all when it names none), so a real screenshot posted alongside
-        # isn't learned; hashed from the copies already fetched, since a delete may take the originals away.
+            return None
         flagged = [images[position] for position in read.images] or images
         values = tuple(dict.fromkeys(value for data in flagged if (value := scam_images.dhash(data)) is not None))
         quoted = defang(discord.utils.escape_markdown(" ".join(read.text.split()))) or "no text"
         decision = ModerationDecision(
-            action=ModerationAction.DELETE if sure else ModerationAction.ALERT,
+            action=ModerationAction.DELETE if read.confidence >= SCAM_AI_AUTO_CONFIDENCE else ModerationAction.ALERT,
             reason=SCAM_AI_REASON,
             details=f"AI reads a {read.kind.replace('_', ' ')} scam screenshot ({read.confidence:.0%} sure): {quoted}",
         )
+        return decision, values
+
+    async def _scam_ai_check(self, message: discord.Message, attachments: list, *, spread: int = 0) -> None:
+        """A sure scam read (SCAM_AI_AUTO_CONFIDENCE) is deleted and its images learned at once; when the same images
+        went to other channels too (spread), the account is also timed out and purged (scam_spray). A likely one
+        only alerts, and Bulma reacts on the message: a staff member's 🗑️ deletes and learns it, ✅ dismisses it
+        (cogs/mod_interactions.on_raw_reaction_add), same as the alert's buttons."""
+        verdict = await self._ai_scam_verdict(attachments)
+        if verdict is None:
+            return
+        decision, values = verdict
+        sure = decision.action is ModerationAction.DELETE
         await self._apply_decision(message, scam_spray(decision, spread))
         incident = self._incidents.get((message.guild.id, message.author.id))
         if incident is None or incident.hit_id is None or not values:

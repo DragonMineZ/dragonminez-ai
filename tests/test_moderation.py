@@ -377,7 +377,7 @@ class ImageBurstDelayTests(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(setattr, moderation_cog, "IMAGE_BURST_CONFIRM_SECONDS", moderation_cog.IMAGE_BURST_CONFIRM_SECONDS)
         moderation_cog.IMAGE_BURST_CONFIRM_SECONDS = 0.01
         cog = ModerationCog.__new__(ModerationCog)
-        cog.bot = SimpleNamespace(settings=SimpleNamespace(moderation_image_burst_window_seconds=20, moderation_image_burst_count=3))
+        cog.bot = SimpleNamespace(settings=SimpleNamespace(moderation_image_burst_window_seconds=20, moderation_image_burst_count=3, moderation_scam_image_ai_enabled=False))
         cog._incidents, cog._pending_image_bursts = {}, {}
         applied: list[int] = []
 

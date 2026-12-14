@@ -116,6 +116,7 @@ DEFAULT_SETTINGS = dict(
     moderation_disabled_filters=(),
     moderation_scam_images_enforce=False,
     moderation_scam_image_distance=6,
+    moderation_scam_image_ai_enabled=False,
 )
 
 
@@ -864,6 +865,7 @@ class ImageBurstHashStorageTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(hash_updates[0].kwargs["image_hashes"]), {111, 222})
         incident = cog._incidents[(guild.id, author.id)]
         self.assertEqual(set(incident.image_hashes), {111, 222})
+        self.assertFalse(incident.auto_learned, "a burst the AI didn't call a scam is never learned")
 
 
 class QuickActionsViewTests(unittest.IsolatedAsyncioTestCase):
@@ -1116,3 +1118,64 @@ class RemoveScammerTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(action, "ban")
         self.assertEqual(self.calls, ["dm", "ban"])
         self.assertIn("DMs closed", status)
+
+
+class BurstScamCheckTests(unittest.IsolatedAsyncioTestCase):
+    """A confirmed image burst gets the scam AI's read: only a sure scam is softbanned and learned."""
+
+    async def run_burst(self, verdict):
+        from bulmaai.cogs import moderation as moderation_cog
+
+        self.addCleanup(
+            setattr, moderation_cog, "IMAGE_BURST_CONFIRM_SECONDS", moderation_cog.IMAGE_BURST_CONFIRM_SECONDS
+        )
+        moderation_cog.IMAGE_BURST_CONFIRM_SECONDS = 0.01
+        guild, author = _guild_and_author()
+        message = _make_message(1, guild, author, channel_id=10, attachments=[FakeAttachment(filename="a.png")])
+        cog = _make_cog(moderation_scam_image_ai_enabled=True)
+        cog._filters_off = lambda *_: frozenset()
+        now = time.monotonic()
+        cog._recent_images = {
+            (guild.id, author.id): {
+                0: ImagePost(posted_at=now, channel_id=10, signatures=((1, 1, 1),)),
+                1: ImagePost(posted_at=now, channel_id=11, signatures=((2, 2, 2),)),
+            }
+        }
+        cog._ai_scam_verdict = AsyncMock(return_value=verdict)
+        cog._remove_scammer = AsyncMock(return_value=("softban", "softbanned, DM sent"))
+        cog._timeout_member = AsyncMock(return_value=(True, "7d"))
+        cog._purge_recent_messages = AsyncMock(return_value=set())
+        cog._auto_learn = AsyncMock()
+        burst = ModerationDecision(action=ModerationAction.TIMEOUT, reason="image burst", details="3 images")
+        with (
+            patch("bulmaai.services.ai_budget.is_paused", return_value=False),
+            patch("bulmaai.services.automod_hits.record_hit", AsyncMock(return_value=77)),
+            patch("bulmaai.services.automod_hits.update_hit", AsyncMock()),
+            patch("bulmaai.services.scam_images.is_hashable", return_value=True),
+            patch("bulmaai.services.scam_images.hash_attachment", AsyncMock(return_value=111)),
+        ):
+            await cog._confirm_then_apply_image_burst(message, burst)
+        return cog
+
+    async def test_a_burst_the_ai_is_sure_about_is_softbanned_and_learned(self) -> None:
+        scam = ModerationDecision(action=ModerationAction.DELETE, reason="scam_image_ai", details="AI reads a scam")
+        cog = await self.run_burst((scam, (555,)))
+
+        cog._remove_scammer.assert_awaited_once()
+        cog._timeout_member.assert_not_awaited()
+        cog._auto_learn.assert_awaited_once()
+
+    async def test_a_burst_the_ai_is_unsure_about_only_times_out(self) -> None:
+        unsure = ModerationDecision(action=ModerationAction.ALERT, reason="scam_image_ai", details="maybe")
+        cog = await self.run_burst((unsure, (555,)))
+
+        cog._remove_scammer.assert_not_awaited()
+        cog._timeout_member.assert_awaited_once()
+        cog._auto_learn.assert_not_awaited()
+
+    async def test_a_burst_with_no_scam_only_times_out(self) -> None:
+        cog = await self.run_burst(None)
+
+        cog._remove_scammer.assert_not_awaited()
+        cog._timeout_member.assert_awaited_once()
+        cog._auto_learn.assert_not_awaited()

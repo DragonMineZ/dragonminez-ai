@@ -545,7 +545,7 @@ class Settings:
     # Staff cards go to appeals_channel_id; None turns the site off. Discord login reuses DISCORD_OAUTH_CLIENT_ID/SECRET.
     appeals_channel_id: int | None = None
     appeals_public_url: str = "https://appeals.dragonminez.com"
-    appeals_invite_url: str = ""  # shown on an accepted appeal; empty = no link
+    appeals_invite_url: str = "https://discord.dragonminez.com"  # shown on an accepted appeal and in scam softban DMs; empty = no link
     appeals_cooldown_days: int = 30  # after a denial, how long before the same person can appeal again
     # Mailbox mirrored into an admin channel (cogs/mail_inbox.py): new mail is posted with a Reply button that sends from
     # MAIL_USER over SMTP. On only when the channel, MAIL_USER and MAIL_PASSWORD are all set. Ports: IMAP 993, SMTP 465.

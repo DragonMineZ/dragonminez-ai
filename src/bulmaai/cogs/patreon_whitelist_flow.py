@@ -1852,6 +1852,16 @@ class PatreonWhitelistFlowCog(ReloadableCog):
         settings = self.bot.settings
         if not verify_patreon_webhook_signature(body, headers, settings.patreon_webhook_secret):
             return text_http_response(403, "Forbidden")
+        if (headers.get("X-Patreon-Event") or "") == "posts:publish":
+            announcer = self.bot.get_cog("PatreonAnnouncementsCog")
+            if announcer is not None:
+                try:
+                    await announcer.poll_now()
+                except Exception:
+                    log.exception("Patreon posts:publish webhook failed; the hourly poll will retry")
+            return text_http_response(202, "Patreon webhook accepted")
+        if (headers.get("X-Patreon-Event") or "").startswith("posts:"):
+            return text_http_response(202, "Patreon webhook accepted")
         try:
             payload = json.loads(body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):

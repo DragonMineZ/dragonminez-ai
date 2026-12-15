@@ -1,5 +1,6 @@
 import asyncio
 import html
+import io
 import logging
 import re
 from datetime import datetime, timezone
@@ -31,6 +32,12 @@ PATREON_POST_PAGE_SIZE = 50
 PATREON_POST_MAX_PAGES = 20
 PATREON_POST_ID_RE = re.compile(r"(?<!\d)(\d{6,})(?!\d)")
 PUBLIC_POST_DESCRIPTION_LIMIT = 3500
+POST_IMAGE_NAME = "patreon-post.png"
+# The API has no post image; the post page carries it. Gallery first (the clean picture), else Patreon's teaser card.
+POST_PAGE_IMAGE_RES = (
+    re.compile(r'<img data-tag="gallery-image" src="([^"]+)"'),
+    re.compile(r'<meta property="og:image" content="([^"]+)"'),
+)
 
 PATREON_WELCOME_AUDIT_WINDOW_SECONDS = 30
 PATREON_WELCOME_CACHE_SECONDS = 120
@@ -115,9 +122,25 @@ def _extract_embed_image_url(embed_data: dict) -> str | None:
     return None
 
 
-def _build_post_card(post_data: dict, *, is_public: bool) -> discord.ui.DesignerView:
+async def _fetch_post_image(post_data: dict) -> discord.File | None:
+    """The post's picture as an attachment (Patreon's image links are signed and expire), or None."""
+    try:
+        page = await request("GET", _normalize_post_url(post_data), headers={"User-Agent": "Mozilla/5.0"})
+        page.raise_for_status()
+        match = next((m for regex in POST_PAGE_IMAGE_RES if (m := regex.search(page.text))), None)
+        if match is None:
+            return None
+        image = await request("GET", html.unescape(match.group(1)))
+        image.raise_for_status()
+    except Exception as exc:
+        logger.info("No image for Patreon post %s: %s", post_data.get("id"), exc)
+        return None
+    return discord.File(io.BytesIO(image.content), filename=POST_IMAGE_NAME)
+
+
+def _build_post_card(post_data: dict, *, is_public: bool, has_image_file: bool = False) -> discord.ui.DesignerView:
     attrs = post_data.get("attributes", {})
-    title = discord.utils.escape_markdown(attrs.get("title") or "New Patreon Post")
+    title = discord.utils.escape_markdown((attrs.get("title") or "New Patreon Post").strip())
     url = _normalize_post_url(post_data)
     content_text = _strip_html(attrs.get("content") or "")
     embed_data = _get_embed_data(attrs)
@@ -135,11 +158,13 @@ def _build_post_card(post_data: dict, *, is_public: bool) -> discord.ui.Designer
         description = "A new Patreon post is live! Open it to see what it's about, or join the Patreon to read the whole post."
         visibility = "🔒 Patrons only"
 
-    top = f"-# New Patreon post · {visibility}\n## " + (f"[{title}]({url})" if url else title)
+    top = f"-# New Patreon post · {visibility}\n## {title}"
     media = None
     if is_public and (embed_subject or embed_provider):
         media = "🎬 " + " · ".join(part for part in (embed_subject or "Embedded media", embed_provider) if part)
-    image_url = _extract_embed_image_url(embed_data) if is_public else None
+    image_url = f"attachment://{POST_IMAGE_NAME}" if has_image_file else (
+        _extract_embed_image_url(embed_data) if is_public else None
+    )
     footer = "Patreon · DragonMineZ"
     if published_at := _parse_published_at(attrs.get("published_at")):
         footer += f" · {discord.utils.format_dt(published_at, 'f')}"
@@ -394,7 +419,7 @@ class PatreonAnnouncementsCog(ReloadableCog):
             return
 
         self.poll_patreon.start()
-        logger.info("Patreon polling loop started (every 5 min).")
+        logger.info("Patreon polling fallback started (hourly; the posts:publish webhook is the fast path).")
 
     async def on_startup(self) -> None:
         self._start_polling_if_configured()
@@ -425,15 +450,22 @@ class PatreonAnnouncementsCog(ReloadableCog):
     async def on_shutdown(self) -> None:
         self.poll_patreon.cancel()
 
-    @tasks.loop(minutes=5)
-    async def poll_patreon(self) -> None:
+    async def poll_now(self) -> None:
+        """Announce any new posts now; the posts:publish webhook calls this."""
+        if not self.token or not self.campaign_id or self.channel_id is None:
+            return
         async with self._poll_lock:
-            try:
-                await self._poll_once()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Failed to poll Patreon posts")
+            await self._poll_once()
+
+    # ponytail: hourly safety net for missed or paused webhooks; the webhook does the real-time work.
+    @tasks.loop(hours=1)
+    async def poll_patreon(self) -> None:
+        try:
+            await self.poll_now()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Failed to poll Patreon posts")
 
     @poll_patreon.before_loop
     async def _before_poll(self) -> None:
@@ -563,9 +595,12 @@ class PatreonAnnouncementsCog(ReloadableCog):
         post_data: dict,
     ) -> None:
         attrs = post_data.get("attributes", {})
-        # V2 messages have no content (and no link preview); the card's title and button link the post.
+        is_public = bool(attrs.get("is_public"))
+        image = await _fetch_post_image(post_data) if is_public else None
+        # V2 messages have no content (and no link preview); the card's button links the post.
         await channel.send(
-            view=_build_post_card(post_data, is_public=bool(attrs.get("is_public"))),
+            view=_build_post_card(post_data, is_public=is_public, has_image_file=image is not None),
+            files=[image] if image else [],
             allowed_mentions=discord.AllowedMentions.none(),
         )
         logger.info("Announced Patreon post %s: %s", post_data["id"], attrs.get("title"))

@@ -33,6 +33,8 @@ PATREON_POST_MAX_PAGES = 20
 PATREON_POST_ID_RE = re.compile(r"(?<!\d)(\d{6,})(?!\d)")
 PUBLIC_POST_DESCRIPTION_LIMIT = 3500
 POST_IMAGE_NAME = "patreon-post.png"
+# Patreon 403s unknown agents (a plain browser one too) and serves link-preview crawlers; this card is that preview.
+POST_PAGE_USER_AGENT = "Mozilla/5.0 (compatible; Discordbot/2.0; +https://discordapp.com)"
 # The API has no post image; the post page carries it. Gallery first (the clean picture), else Patreon's teaser card.
 POST_PAGE_IMAGE_RES = (
     re.compile(r'<img data-tag="gallery-image" src="([^"]+)"'),
@@ -125,7 +127,7 @@ def _extract_embed_image_url(embed_data: dict) -> str | None:
 async def _fetch_post_image(post_data: dict) -> discord.File | None:
     """The post's picture as an attachment (Patreon's image links are signed and expire), or None."""
     try:
-        page = await request("GET", _normalize_post_url(post_data), headers={"User-Agent": "Mozilla/5.0"})
+        page = await request("GET", _normalize_post_url(post_data), headers={"User-Agent": POST_PAGE_USER_AGENT})
         page.raise_for_status()
         match = next((m for regex in POST_PAGE_IMAGE_RES if (m := regex.search(page.text))), None)
         if match is None:

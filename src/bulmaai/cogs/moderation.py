@@ -939,6 +939,12 @@ class ModerationCog(ReloadableCog):
                     reason=f"BulmaAI moderation: {decision.reason}",
                 )
                 purged.update(removed_message.id for removed_message in removed)
+            except discord.NotFound:
+                # The softban deletes the same messages server-side while the purge runs: already gone is the goal.
+                log.info(
+                    "Burst messages already deleted",
+                    extra={"event": "moderation_purge_raced", "guild_id": guild.id, "channel_id": channel_id},
+                )
             except discord.Forbidden:
                 log.warning(
                     "Missing permission to purge burst messages",

@@ -320,25 +320,11 @@ def _thread_name(text: str, settings: Any) -> str:
 
 
 def _is_pinging_bot(message: discord.Message, bot_user: discord.ClientUser | None) -> bool:
+    """Only a typed @Bulma counts: a reply's auto-ping puts her in `mentions` but not in the text."""
     if bot_user is None:
         return False
-
-    bot_user_id = getattr(bot_user, "id", None)
-    for mentioned_user in getattr(message, "mentions", ()) or ():
-        if mentioned_user == bot_user or getattr(mentioned_user, "id", None) == bot_user_id:
-            return True
-
-    reference = getattr(message, "reference", None)
-    if reference is None:
-        return False
-
-    for attr in ("resolved", "cached_message"):
-        referenced_message = getattr(reference, attr, None)
-        referenced_author = getattr(referenced_message, "author", None)
-        if referenced_author == bot_user or getattr(referenced_author, "id", None) == bot_user_id:
-            return True
-
-    return False
+    content = getattr(message, "content", "") or ""
+    return f"<@{bot_user.id}>" in content or f"<@!{bot_user.id}>" in content
 
 
 def _strip_bot_mentions(text: str, bot_user: discord.ClientUser | None) -> str:

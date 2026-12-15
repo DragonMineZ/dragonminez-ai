@@ -158,15 +158,19 @@ class DiscordMessageChunkTests(unittest.TestCase):
         message.content = "<@999> how do I configure dragon blocks?"
         self.assertEqual(_message_support_intent(message, bot_user), SUPPORT_INTENT_SUPPORT_QUESTION)
 
-    def test_pinging_bot_detects_replies_to_bot_messages(self) -> None:
+    def test_pinging_bot_needs_a_typed_mention(self) -> None:
         bot_user = types.SimpleNamespace(id=999, mention="<@999>")
-        referenced = types.SimpleNamespace(author=bot_user)
-        message = types.SimpleNamespace(
-            mentions=[],
-            reference=types.SimpleNamespace(resolved=referenced, cached_message=None),
+        reply = types.SimpleNamespace(
+            content="still broken",
+            mentions=[bot_user],
+            reference=types.SimpleNamespace(resolved=types.SimpleNamespace(author=bot_user), cached_message=None),
         )
 
-        self.assertTrue(_is_pinging_bot(message, bot_user))
+        self.assertFalse(_is_pinging_bot(reply, bot_user))
+        reply.content = "<@999> still broken"
+        self.assertTrue(_is_pinging_bot(reply, bot_user))
+        reply.content = "<@!999> still broken"
+        self.assertTrue(_is_pinging_bot(reply, bot_user))
 
 
 class ImageContextLatencyTests(unittest.IsolatedAsyncioTestCase):

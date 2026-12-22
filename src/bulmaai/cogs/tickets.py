@@ -19,7 +19,7 @@ import discord
 from chat_exporter import AttachmentHandler
 from discord.ext import commands, tasks
 
-from bulmaai.services import ai_budget, eval_cases, notion, patreon_members, patreon_perks, perk_ship
+from bulmaai.services import ai_budget, eval_cases, hair_codes, notion, patreon_members, patreon_perks, perk_ship
 from bulmaai.services.mod_source import _service as mod_repo_github
 from bulmaai.services.ai_guard import BLOCKING_FLAGS, defuse_mentions, link_targets, screen_reply
 from bulmaai.services.staff_copilot import LANGUAGE_NAMES, translate_owner_text
@@ -104,6 +104,7 @@ from bulmaai.ui.ticket_views import (
     language_set,
     msg_created,
     msg_already_open,
+    moved_notice,
     notice,
     panel_view,
     parse_form_custom_id,
@@ -127,6 +128,8 @@ from bulmaai.utils.permissions import has_patreon_access_role, is_admin, is_brun
 log = logging.getLogger(__name__)
 
 PATREON_CATEGORY_KEY = "patreon"
+_FORM_MARKDOWN = re.compile(r"^(?:-# |### )|\*\*", re.M)  # what request_text adds to the answers
+PREFILL_TIMEOUT_SECONDS = 1  # a modal has to answer its click within 3 seconds
 MINECRAFT_NAME = re.compile(r"[A-Za-z0-9_]{3,16}")  # it ends up in mod source comments and the PR
 
 AI_COG = "AITicketsCog"
@@ -555,12 +558,14 @@ class TicketsCog(ReloadableCog):
         language: str | None = None,
         team_only: bool = False,
         topic: str | None = None,
+        reroute: bool = False,
     ) -> discord.TextChannel | None:
         """owner: open it for someone else (staff acting for a bug reporter). files go in right after the welcome,
         before the AI reads the ticket. language: the form's language (the panel's: their one language role or their
         pick), which is the ticket's support language; without it, a single language role decides, else the form's
         text (the welcome card's select switches it). team_only: no AI answer and the AI off (a perk claim). topic: the
-        channel name's topic instead of the AI's (a perk claim's perk). Returns the channel, or None after telling the clicker why
+        channel name's topic instead of the AI's (a perk claim's perk). reroute: a panel
+        form, whose category the intake AI may correct (_fitting_category). Returns the channel, or None after telling the clicker why
         not (in language, else the clicker's role language)."""
         guild, member, settings = interaction.guild, owner or interaction.user, self.settings
         # invisible=False: a modal submit's default ("invisible") defer would edit the public panel message instead.
@@ -595,6 +600,9 @@ class TicketsCog(ReloadableCog):
                 self._triage(category, answers, ticket), self._translate_request(answers, ticket)
             )
             language = language or intake.language
+            picked = category
+            if reroute:
+                category = self._fitting_category(picked, intake)
             parent = guild.get_channel(settings.ai_ticket_category_id) if settings.ai_ticket_category_id else None
             if not isinstance(parent, discord.CategoryChannel):
                 raise RuntimeError("ai_ticket_category_id is not a category channel")
@@ -625,6 +633,7 @@ class TicketsCog(ReloadableCog):
                 ticket.ticket_id,
                 channel_id=channel.id,
                 channel_name=name,
+                category=category.key,
                 language=language,
                 control_message_id=welcome.id,
             )
@@ -640,6 +649,8 @@ class TicketsCog(ReloadableCog):
             return None
 
         await self._pin_welcome(channel, welcome)
+        if category is not picked:
+            await self._safely(channel.send(view=moved_notice(picked, category, language)), channel)
         if files:
             try:
                 await channel.send(files=files)
@@ -651,11 +662,41 @@ class TicketsCog(ReloadableCog):
         if ai_cog is not None and (category.mod_only or category.hands_off or team_only):
             # moderators or the team handle these; staff may turn it back on
             await ai_cog.set_ticket_ai_enabled(channel.id, False)
+        if category.key == PATREON_CATEGORY_KEY and intake.wants_perk and not team_only:
+            if await self._offer_perk(channel, member, language):
+                return channel  # the claim form is the answer
         if ai_cog is not None and category.ai_reply and not team_only:
             await ai_cog.answer_new_ticket(
                 channel, member, category_label=category.name, form_text=form_text, language=language
             )
         return channel
+
+    @staticmethod
+    def _fitting_category(picked: TicketCategory, intake: TicketIntake) -> TicketCategory:
+        """The category the intake AI says the request belongs in, else the picked one. Never out of a mod-only one:
+        Helpers would get to read a report or an appeal its author filed for moderators."""
+        return picked if picked.mod_only else CATEGORIES.get(intake.category or "", picked)
+
+    async def _offer_perk(self, channel: discord.TextChannel, member: discord.Member, language: str) -> bool:
+        """The "Claim a perk" button in the ticket of a patron who asks for a perk. False (nothing posted) when they
+        can't claim one or have them all: the AI answers instead."""
+        try:
+            patron = await patreon_members.lookup(member.id, self.settings)
+            if not patreon_perks.can_claim(patron, self.settings.patreon_perk_tier_titles):
+                return False
+            await patreon_perks.prune_stale(member.id)
+            claimed = {claim.perk for claim in await patreon_perks.list_claims(member.id)}
+            if claimed.issuperset(patreon_perks.PERKS):
+                return False
+            await channel.send(view=patreon_perks_ui.offer_card(language))
+        except Exception:
+            log.warning("Could not offer the perk claim", exc_info=True, extra={"channel_id": channel.id})
+            return False
+        try:
+            await note_ticket_message(channel.id, self.bot.user.id)  # it's the owner's turn: the reminder clock runs
+        except Exception:
+            log.exception("Could not track ticket reply", extra={"channel_id": channel.id})
+        return True
 
     @staticmethod
     async def _dm_created(member: discord.Member, number: int, category, channel, language: str) -> bool:
@@ -709,17 +750,18 @@ class TicketsCog(ReloadableCog):
         return defuse_mentions(screened.strip())
 
     async def _triage(self, category: TicketCategory, answers: list[tuple[str, str]], ticket: Ticket) -> TicketIntake:
-        """AI picks the channel name and language; any failure just falls back to the category defaults."""
+        """AI picks the channel name, language and fitting category; any failure just falls back to the category defaults."""
         settings = self.settings
         fallback = TicketIntake(channel_slug="", language=ticket.language, summary="")
         if ai_budget.is_paused(settings):
             return fallback
         try:
             return await triage_intake(
-                category.name,
+                category.key,
                 answers,
                 model=settings.ai_ticket_summary_model,
                 fallback_slug="",
+                categories={key: f"{c.name} ({c.description})" for key, c in CATEGORIES.items()},
             )
         except Exception:
             log.exception("Ticket intake triage failed", extra={"ticket_id": ticket.ticket_id})
@@ -995,7 +1037,48 @@ class TicketsCog(ReloadableCog):
                 patreon_perks_ui.TEXT, "all_claimed", language, claims=patreon_perks_ui.claims_text(claims, language)
             )
             return await interaction.response.send_message(text, ephemeral=True)
-        await interaction.response.send_modal(patreon_perks_ui.PerkClaimModal(left, language))
+        details = await self._ticket_request(interaction) if interaction.guild_id else ""
+        await interaction.response.send_modal(patreon_perks_ui.PerkClaimModal(left, language, details))
+
+    async def _ticket_request(self, interaction: discord.Interaction) -> str:
+        """What the clicker wrote in this ticket's form, off its welcome card, to pre-fill the claim. Best effort:
+        "" when it isn't their ticket, or when reading it takes too long for the modal."""
+
+        async def read() -> str:
+            ticket = await get_ticket_by_channel(interaction.channel_id)
+            if ticket is None or ticket.owner_id != interaction.user.id or ticket.control_message_id is None:
+                return ""
+            message = await interaction.channel.fetch_message(ticket.control_message_id)
+            view = discord.ui.DesignerView.from_message(message, timeout=None)
+            return _FORM_MARKDOWN.sub("", view.children[1].items[0].content)
+
+        try:
+            return await asyncio.wait_for(read(), PREFILL_TIMEOUT_SECONDS)
+        except Exception:
+            log.info("Could not pre-fill the perk claim", exc_info=True, extra={"channel_id": interaction.channel_id})
+            return ""
+
+    async def _open_patreon_ticket(self, owner_id: int) -> discord.TextChannel | None:
+        """The channel of their open Patreon ticket: a claim goes there, since they can't have a second ticket."""
+        for ticket in await get_open_tickets_by_owner(owner_id):
+            channel = self.bot.get_channel(ticket.channel_id)
+            if ticket.category == PATREON_CATEGORY_KEY and isinstance(channel, discord.TextChannel):
+                return channel
+        return None
+
+    async def _claim_in_ticket(
+        self, interaction: discord.Interaction, channel: discord.TextChannel, answers, files, language: str
+    ) -> discord.TextChannel:
+        """The claim's answers and references in the ticket they already have, which becomes the team's (AI off)."""
+        await channel.send(view=notice(request_text(answers), patreon_perks_ui.PERK_COLOUR))
+        if files:
+            await self._safely(channel.send(files=files), channel)
+        ai_cog = self.bot.get_cog(AI_COG)
+        if ai_cog is not None:
+            await ai_cog.set_ticket_ai_enabled(channel.id, False)
+        await note_ticket_message(channel.id, interaction.user.id)  # they answered: no reminder or inactivity close
+        await interaction.edit_original_response(content=msg_created(channel.mention, language))
+        return channel
 
     async def submit_perk_claim(
         self,
@@ -1006,9 +1089,10 @@ class TicketsCog(ReloadableCog):
         details: str,
         references: list,
         language: str,
+        hair: str = "",
     ) -> None:
-        """Records the claim (once per perk, kept even if they stop being a patron) and opens a Patreon ticket for the
-        team: no AI answer, the AI off, the perk makers pinged. A ticket that can't be opened gives the claim back."""
+        """Records the claim (once per perk, kept even if they stop being a patron) and puts it in their open Patreon
+        ticket, else opens one for the team: no AI answer, the AI off, the perk makers pinged. A ticket that can't be opened gives the claim back."""
         await interaction.response.defer(ephemeral=True, invisible=False)
         member = await patreon_members.lookup(interaction.user.id, self.settings)
         if perk not in patreon_perks.PERKS or not patreon_perks.can_claim(
@@ -1019,25 +1103,42 @@ class TicketsCog(ReloadableCog):
         if not MINECRAFT_NAME.fullmatch(minecraft_username):
             text = i18n_t(patreon_perks_ui.TEXT, "bad_username", language)
             return await interaction.edit_original_response(content=text)
+        code, page = "", None
+        if perk == "hairstyle":
+            code_file = next((a for a in references if a.filename.lower().endswith(".txt")), None)
+            references = [a for a in references if a is not code_file]
+            try:
+                code, page = await self._read_hair(hair, code_file)
+            except hair_codes.HairCodeError as exc:
+                text = i18n_t(patreon_perks_ui.TEXT, exc.key, language)
+                return await interaction.edit_original_response(content=text)
         await patreon_perks.prune_stale(interaction.user.id)
         claim_id = await patreon_perks.claim(
-            discord_user_id=interaction.user.id, perk=perk, minecraft_username=minecraft_username, details=details
+            discord_user_id=interaction.user.id, perk=perk, minecraft_username=minecraft_username, details=details,
+            hair_code=code,
         )
         if claim_id is None:
             return await interaction.edit_original_response(content=i18n_t(patreon_perks_ui.TEXT, "already", language))
         perk_name = i18n_t(patreon_perks_ui.TEXT, perk, "en")
         answers = [("Perk", perk_name), ("Minecraft username", minecraft_username), ("Details", details)]
         files = []
+        if code:
+            answers.append(("Their hair", page or "The code is in hair-code.txt"))
+            files.append(discord.File(io.BytesIO(code.encode()), "hair-code.txt"))
         for attachment in references:
             try:
                 files.append(await attachment.to_file())
             except Exception:
                 log.info("Could not carry a perk reference over", extra={"user_id": interaction.user.id})
         try:
-            channel = await self.create_ticket(
-                interaction, CATEGORIES[PATREON_CATEGORY_KEY], answers, files=files, language=language, team_only=True,
-                topic=perk.replace("_", "-"),
-            )
+            channel = await self._open_patreon_ticket(interaction.user.id)
+            if channel is not None:
+                await self._claim_in_ticket(interaction, channel, answers, files, language)
+            else:
+                channel = await self.create_ticket(
+                    interaction, CATEGORIES[PATREON_CATEGORY_KEY], answers, files=files, language=language,
+                    team_only=True, topic=perk.replace("_", "-"),
+                )
         except BaseException:
             await patreon_perks.release(claim_id)  # never leave a claim without a ticket blocking the perk
             raise
@@ -1047,7 +1148,9 @@ class TicketsCog(ReloadableCog):
         makers = list(self.settings.patreon_perk_user_ids)
         try:
             await channel.send(
-                view=patreon_perks_ui.claim_card(perk=perk, claim_id=claim_id, status="pending", makers=makers),
+                view=patreon_perks_ui.claim_card(
+                    perk=perk, claim_id=claim_id, status="pending", makers=makers, has_hair=bool(code)
+                ),
                 allowed_mentions=discord.AllowedMentions(
                     users=[discord.Object(id=user_id) for user_id in makers], everyone=False, roles=False
                 ),
@@ -1055,10 +1158,20 @@ class TicketsCog(ReloadableCog):
         except discord.HTTPException:
             log.warning("Could not post the perk claim card", extra={"channel_id": channel.id})
 
+    @staticmethod
+    async def _read_hair(text: str, code_file) -> tuple[str, str | None]:
+        """(code, HairSalon page) of a pasted code or link, or of a .txt; ("", None) without either."""
+        if not text and code_file is not None:
+            if code_file.size > hair_codes.MAX_CODE * 2:
+                raise hair_codes.HairCodeError("hair_unreadable")
+            text = (await code_file.read()).decode("utf-8", errors="replace")
+        return await hair_codes.resolve(text) if text else ("", None)
+
     async def on_perk_decision(self, interaction: discord.Interaction) -> None:
         """Accept / Reject on a perk claim card: the perk makers or moderators, first click wins. Accept adds a
-        Tracker item (Mod / Content / Patreon) linking the ticket; Reject frees the perk for a new claim. The member
-        is told in the ticket's language."""
+        Tracker item (Mod / Content / Patreon) linking the ticket and, for a hair the member built, opens its pull
+        request (if that fails, Ship it stays on the card); Reject frees the perk for a new claim. The member is told
+        in the ticket's language."""
         parsed = patreon_perks_ui.parse_decision((interaction.data or {}).get("custom_id") or "")
         if parsed is None:
             return await interaction.response.send_message(t(self._lang(interaction), "failed"), ephemeral=True)
@@ -1070,7 +1183,7 @@ class TicketsCog(ReloadableCog):
             claim = await patreon_perks.get_claim(claim_id)
             if not self._shippable(claim):
                 return await interaction.response.send_message("Nothing to ship on this claim.", ephemeral=True)
-            return await interaction.response.send_modal(patreon_perks_ui.ship_modal(claim.perk, claim_id))
+            return await interaction.response.send_modal(patreon_perks_ui.ship_modal(claim))
 
         async def work():
             status = "accepted" if action == "accept" else "rejected"
@@ -1087,6 +1200,14 @@ class TicketsCog(ReloadableCog):
                 view=self._perk_card(claim, notion_url=notion_url, notion_failed=notion_failed),
                 allowed_mentions=discord.AllowedMentions.none(),
             )
+            if claim.hair_code and self._shippable(claim):
+                claim = await patreon_perks.get_claim(claim_id) or claim  # with its Tracker item
+                shipped, answer = await self._ship_claim(
+                    interaction, claim, display_name=claim.minecraft_username, code=claim.hair_code
+                )
+                await interaction.followup.send(answer, ephemeral=True)
+                if shipped:
+                    return
             ticket = await get_ticket_by_channel(interaction.channel_id) if interaction.channel_id else None
             notice = "accepted_notice" if claim.status == "accepted" else "rejected_notice"
             await interaction.channel.send(
@@ -1110,55 +1231,67 @@ class TicketsCog(ReloadableCog):
             tracker["notion_url"] = f"https://www.notion.so/{claim.notion_page_id.replace('-', '')}"
         return patreon_perks_ui.claim_card(
             perk=claim.perk, claim_id=claim.claim_id, status=claim.status, makers=self.settings.patreon_perk_user_ids,
-            decided_by=claim.decided_by, pr_url=claim.pr_url, **tracker,
+            decided_by=claim.decided_by, pr_url=claim.pr_url, has_hair=bool(claim.hair_code), **tracker,
         )
 
     async def submit_perk_ship(
         self, interaction: discord.Interaction, claim_id: int, *, display_name: str, files: list, code: str = ""
     ) -> None:
-        """Ship it's form: opens the PR on the mod repo (services/perk_ship), stores it on the claim, moves the
-        Tracker item to In review with the PR, refreshes the card and tells the member. One ship per claim at a time;
-        anything to fix comes back ephemerally."""
+        """Ship it's form (_ship_claim does the work); anything to fix comes back ephemerally. A hairstyle form without a
+        code ships the one the member sent."""
         await interaction.response.defer(ephemeral=True, invisible=False)
         reply = interaction.followup.send
         claim = await patreon_perks.get_claim(claim_id)
         if not self._perk_staff(interaction.user) or not self._shippable(claim):
             return await reply("Nothing to ship on this claim.", ephemeral=True)
-        if claim_id in self._shipping:
-            return await reply("Already shipping this one.", ephemeral=True)
-        self._shipping.add(claim_id)
-        try:
-            contents = [await attachment.read() for attachment in files]
-            if claim.perk == "hairstyle" and contents:
-                code = contents[0].decode("utf-8", errors="replace").strip()
-            if claim.perk == "clothing" and len(contents) != 2:
+        layers: list[bytes] = []
+        if claim.perk == "hairstyle":
+            try:
+                code = (await self._read_hair(code, files[0] if files else None))[0] or claim.hair_code
+            except hair_codes.HairCodeError as exc:
+                return await reply(i18n_t(patreon_perks_ui.TEXT, exc.key, "en"), ephemeral=True)
+        else:
+            layers = [await attachment.read() for attachment in files]
+            if len(layers) != 2:
                 return await reply("Upload both texture layers.", ephemeral=True)
+        _, answer = await self._ship_claim(interaction, claim, display_name=display_name, code=code, layers=layers)
+        await reply(answer, ephemeral=True)
+
+    async def _ship_claim(
+        self, interaction: discord.Interaction, claim, *, display_name: str, code: str = "", layers: list[bytes] = ()
+    ) -> tuple[bool, str]:
+        """Opens the PR on the mod repo (services/perk_ship; hair goes to 3.0), stores it on the claim, moves the
+        Tracker item to In review with the PR, refreshes the clicked card and tells the member. One ship per claim at a
+        time. (Done, what to tell the staff member who clicked.)"""
+        claim_id = claim.claim_id
+        if claim_id in self._shipping:
+            return False, "Already shipping this one."
+        self._shipping.add(claim_id)
+        hair = claim.perk == "hairstyle"
+        try:
             try:
                 url = await perk_ship.open_pr(
-                    mod_repo_github(self.settings),
-                    base=self.settings.mod_source_branch,
+                    mod_repo_github(self.settings, perk_ship.HAIR_REPO if hair else None),
+                    base=perk_ship.HAIR_BASE if hair else self.settings.mod_source_branch,
                     claim_id=claim_id,
                     perk=claim.perk,
                     perk_label=i18n_t(patreon_perks_ui.TEXT, claim.perk, "en"),
                     patron=claim.minecraft_username,
                     ticket_url=f"https://discord.com/channels/{interaction.guild_id}/{claim.ticket_channel_id}",
-                    made_by=interaction.user.display_name,
+                    made_by=claim.minecraft_username if hair and code == claim.hair_code else interaction.user.display_name,
                     display_name=display_name,
-                    layer1=contents[0] if claim.perk == "clothing" else b"",
-                    layer2=contents[1] if claim.perk == "clothing" else b"",
+                    layer1=layers[0] if layers else b"",
+                    layer2=layers[1] if layers else b"",
                     code=code,
                     test=patreon_members.is_test_user(claim.discord_user_id, self.settings),
                 )
             except perk_ship.ShipError as exc:
-                return await reply(str(exc), ephemeral=True)
+                return False, str(exc)
             except Exception:
                 log.warning("Couldn't open the perk PR for claim %s", claim_id, exc_info=True)
-                return await reply(
-                    "GitHub refused the pull request. Check the bot's access to the mod repo, or add it by hand.",
-                    ephemeral=True,
-                )
+                return False, "GitHub refused the pull request. Check the bot's access to the mod repo, or add it by hand."
             if not await patreon_perks.set_pr_url(claim_id, url):
-                return await reply(f"This claim changed meanwhile; the pull request is {url}", ephemeral=True)
+                return False, f"This claim changed meanwhile; the pull request is {url}"
             shipped = replace(claim, pr_url=url)
             if interaction.message is not None:
                 await self._safely(
@@ -1176,7 +1309,7 @@ class TicketsCog(ReloadableCog):
                     i18n_t(patreon_perks_ui.TEXT, "shipped_notice", ticket.language if ticket else "en"),
                     allowed_mentions=discord.AllowedMentions.none(),
                 )
-            await reply(f"🚀 Pull request opened: {url}", ephemeral=True)
+            return True, f"🚀 Pull request opened: {url}"
         finally:
             self._shipping.discard(claim_id)
 

@@ -18,12 +18,18 @@ DETAILS_MAX = 1000
 TEXT = table({
     "en": {
         "button": "Claim a perk",
+        "offer": "Your Patreon tier includes this. Press **Claim a perk**, check the details and send it: the team gets it right here in this ticket. For a hairstyle you can build your own on <https://dragonminez.com/viewer> and paste it in the form.",
         "title": "Claim a Patreon perk",
         "perk": "Perk",
         "username": "Minecraft username",
         "details": "What do you want?",
         "details_hint": "Describe it: colors, style, character it's based on…",
-        "references": "Reference images (optional)",
+        "hair": "HairSalon link or hair code (hairstyle only)",
+        "hair_hint": "Build yours at dragonminez.com/viewer, then paste its code or its HairSalon link. Optional.",
+        "hair_unreadable": "I can't read that hair code; it may be cut off. Publish the hair on <https://dragonminez.com/hairsalon> "
+        "and paste its link (open it in 3D and copy the address), or upload the code as a .txt file.",
+        "hair_not_found": "I couldn't get that hair from HairSalon. Check the link and try again, or upload the code as a .txt file.",
+        "references": "Images, or a long hair code .txt (optional)",
         "clothing": "Custom clothing (one time)",
         "hairstyle": "Custom hairstyle (one time)",
         "npc_skin": "RedRibbon Soldier NPC with your skin",
@@ -42,12 +48,18 @@ TEXT = table({
     },
     "es": {
         "button": "Reclamar un beneficio",
+        "offer": "Tu nivel de Patreon incluye esto. Pulsa **Reclamar un beneficio**, revisa los detalles y envíalo: el equipo lo recibe aquí mismo, en este ticket. Si es un peinado, puedes crear el tuyo en <https://dragonminez.com/viewer> y pegarlo en el formulario.",
         "title": "Reclamar un beneficio de Patreon",
         "perk": "Beneficio",
         "username": "Usuario de Minecraft",
         "details": "¿Qué quieres?",
         "details_hint": "Descríbelo: colores, estilo, personaje en el que se basa…",
-        "references": "Imágenes de referencia (opcional)",
+        "hair": "Enlace de HairSalon o código (solo peinado)",
+        "hair_hint": "Crea el tuyo en dragonminez.com/viewer y pega su código o su enlace de HairSalon. Opcional.",
+        "hair_unreadable": "No puedo leer ese código de cabello; puede estar cortado. Publica el cabello en <https://dragonminez.com/hairsalon> "
+        "y pega su enlace (ábrelo en 3D y copia la dirección), o sube el código como archivo .txt.",
+        "hair_not_found": "No pude obtener ese cabello de HairSalon. Revisa el enlace e inténtalo de nuevo, o sube el código como archivo .txt.",
+        "references": "Imágenes o código en .txt (opcional)",
         "clothing": "Ropa personalizada (una vez)",
         "hairstyle": "Peinado personalizado (una vez)",
         "npc_skin": "NPC soldado de la Red Ribbon con tu skin",
@@ -66,12 +78,18 @@ TEXT = table({
     },
     "pt": {
         "button": "Resgatar um benefício",
+        "offer": "Seu nível do Patreon inclui isso. Aperte **Resgatar um benefício**, confira os detalhes e envie: a equipe recebe aqui mesmo, neste ticket. Se for um penteado, você pode criar o seu em <https://dragonminez.com/viewer> e colar no formulário.",
         "title": "Resgatar um benefício do Patreon",
         "perk": "Benefício",
         "username": "Usuário do Minecraft",
         "details": "O que você quer?",
         "details_hint": "Descreva: cores, estilo, personagem em que se baseia…",
-        "references": "Imagens de referência (opcional)",
+        "hair": "Link do HairSalon ou código (só penteado)",
+        "hair_hint": "Crie o seu em dragonminez.com/viewer e cole o código ou o link do HairSalon. Opcional.",
+        "hair_unreadable": "Não consigo ler esse código de cabelo; pode estar cortado. Publique o cabelo em <https://dragonminez.com/hairsalon> "
+        "e cole o link (abra em 3D e copie o endereço), ou envie o código como arquivo .txt.",
+        "hair_not_found": "Não consegui pegar esse cabelo do HairSalon. Confira o link e tente de novo, ou envie o código como arquivo .txt.",
+        "references": "Imagens ou código em .txt (opcional)",
         "clothing": "Roupa personalizada (uma vez)",
         "hairstyle": "Penteado personalizado (uma vez)",
         "npc_skin": "NPC soldado da Red Ribbon com sua skin",
@@ -100,6 +118,11 @@ def claim_button(language: str) -> discord.ui.Button:
     )
 
 
+def offer_card(language: str) -> discord.ui.DesignerView:
+    """Posted in a ticket whose owner asks for a perk they can claim (TicketsCog._offer_perk)."""
+    return card(t(TEXT, "offer", language), color=PERK_COLOUR, buttons=[claim_button(language)])
+
+
 def parse_language(custom_id: str) -> str | None:
     return custom_id.removeprefix(PERK_BUTTON_PREFIX) if custom_id.startswith(PERK_BUTTON_PREFIX) else None
 
@@ -112,9 +135,10 @@ def claims_text(claims, language: str) -> str:
 
 
 class PerkClaimModal(discord.ui.DesignerModal):
-    """Perk (only the ones they haven't claimed), Minecraft username, what they want, up to 3 references."""
+    """Perk (only the ones they haven't claimed), Minecraft username, what they want (details: what they already wrote
+    in their ticket), the hair they built on HairSalon, up to 3 references (a long hair code comes as a .txt there)."""
 
-    def __init__(self, perks: list[str], language: str) -> None:
+    def __init__(self, perks: list[str], language: str, details: str = "") -> None:
         self.perk_select = discord.ui.Select(
             options=[discord.SelectOption(label=t(TEXT, perk, language), value=perk) for perk in perks],
             min_values=1,
@@ -122,14 +146,20 @@ class PerkClaimModal(discord.ui.DesignerModal):
         )
         self.username = discord.ui.InputText(style=discord.InputTextStyle.short, min_length=3, max_length=USERNAME_MAX)
         self.details = discord.ui.InputText(
-            style=discord.InputTextStyle.paragraph, placeholder=t(TEXT, "details_hint", language), max_length=DETAILS_MAX
+            style=discord.InputTextStyle.paragraph, placeholder=t(TEXT, "details_hint", language), max_length=DETAILS_MAX,
+            value=details[:DETAILS_MAX] or None,
         )
+        self.hair = _required(discord.ui.InputText(
+            style=discord.InputTextStyle.paragraph, placeholder=t(TEXT, "hair_hint", language),
+            max_length=HAIR_CODE_FIELD_MAX, required=False,
+        ), False)
         self.references = discord.ui.FileUpload(min_values=0, max_values=MAX_REFERENCES, required=False)
         self.references.required = False  # py-cord drops required=False in some constructors (see TicketModal)
         super().__init__(
             discord.ui.Label(t(TEXT, "perk", language), self.perk_select),
             discord.ui.Label(t(TEXT, "username", language), self.username),
             discord.ui.Label(t(TEXT, "details", language), self.details),
+            *([discord.ui.Label(t(TEXT, "hair", language), self.hair)] if "hairstyle" in perks else []),
             discord.ui.Label(t(TEXT, "references", language), self.references),
             title=t(TEXT, "title", language),
         )
@@ -145,6 +175,7 @@ class PerkClaimModal(discord.ui.DesignerModal):
             minecraft_username=(self.username.value or "").strip(),
             details=(self.details.value or "").strip(),
             references=list(self.references.values or [])[:MAX_REFERENCES],
+            hair=(self.hair.value or "").strip(),
             language=self.language,
         )
 
@@ -173,6 +204,7 @@ def claim_card(
     notion_url: str | None = None,
     notion_failed: bool = False,
     pr_url: str | None = None,
+    has_hair: bool = False,
 ) -> discord.ui.DesignerView:
     """The staff card in a perk claim's ticket (English), rebuilt on every change. Waiting: pings the makers (the
     sender passes users=makers) with Accept / Reject; decided: who decided and the Tracker item."""
@@ -185,8 +217,9 @@ def claim_card(
                               custom_id=decision_id("reject", claim_id)),
         ]
         mentions = " ".join(f"<@{user_id}>" for user_id in makers)
-        body = f"{mentions} this one is yours. Accept adds it to the Notion Tracker." if mentions else (
-            "Accept adds it to the Notion Tracker."
+        body = (f"{mentions} this one is yours. " if mentions else "") + (
+            "They built the hair themselves: Accept adds it to the Notion Tracker and opens the pull request on 3.0."
+            if has_hair else "Accept adds it to the Notion Tracker."
         )
         return card(title, body, color=PERK_COLOUR, buttons=buttons)
     if status == "rejected":
@@ -240,18 +273,19 @@ class ArmorShipModal(discord.ui.DesignerModal):
 
 
 class HairShipModal(discord.ui.DesignerModal):
-    """Hairstyle: the preset's name and the code from the in-game hair editor (pasted, or a .txt when longer)."""
+    """Hairstyle: the preset's name and its HairSalon link or code (pasted, or a .txt when longer). Without either, the
+    code the member sent with the claim."""
 
-    def __init__(self, claim_id: int) -> None:
+    def __init__(self, claim_id: int, name: str = "") -> None:
         self.claim_id = claim_id
         self.name = discord.ui.InputText(style=discord.InputTextStyle.short, min_length=2, max_length=40,
-                                         placeholder="Gojo")
+                                         placeholder="Gojo", value=name or None)
         self.code = _required(discord.ui.InputText(style=discord.InputTextStyle.paragraph, max_length=HAIR_CODE_FIELD_MAX,
-                                                   required=False, placeholder="DMZF1:..."), False)
+                                                   required=False, placeholder="Empty = the one they sent"), False)
         self.code_file = _required(discord.ui.FileUpload(min_values=0, max_values=1, required=False), False)
         super().__init__(
             discord.ui.Label("Preset name", self.name),
-            discord.ui.Label("Hair code", self.code),
+            discord.ui.Label("HairSalon link or hair code", self.code),
             discord.ui.Label("Or the code as a .txt (long codes)", self.code_file),
             title="Ship a hairstyle",
         )
@@ -266,5 +300,7 @@ class HairShipModal(discord.ui.DesignerModal):
         )
 
 
-def ship_modal(perk: str, claim_id: int) -> discord.ui.DesignerModal:
-    return ArmorShipModal(claim_id) if perk == "clothing" else HairShipModal(claim_id)
+def ship_modal(claim) -> discord.ui.DesignerModal:
+    if claim.perk == "clothing":
+        return ArmorShipModal(claim.claim_id)
+    return HairShipModal(claim.claim_id, claim.minecraft_username)

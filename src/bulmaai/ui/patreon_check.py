@@ -35,6 +35,7 @@ TEXT = table({
         "footer": "-# Still not fixed? Open a ticket and the team will check.",
         "footer_first": "-# Did the steps? Press **Check again** and I'll look at Patreon again. If it's still not "
         "fixed, you can open a ticket.",
+        "perks": "🎨 Your tier also includes perks (custom hairstyle, clothing, NPC skin). Press **Claim a perk** to redeem them.",
         "recheck": "Check again",
         "button": "Still need help",
         "dm_sent": "📬 I sent you the Patreon check in DMs: {url}",
@@ -61,6 +62,7 @@ TEXT = table({
         "footer": "-# ¿Sigue sin arreglarse? Abre un ticket y el equipo lo revisará.",
         "footer_first": "-# ¿Hiciste los pasos? Pulsa **Revisar de nuevo** y vuelvo a consultar Patreon. Si sigue "
         "sin arreglarse, podrás abrir un ticket.",
+        "perks": "🎨 Tu nivel también incluye beneficios (peinado, ropa, skin de NPC). Pulsa **Reclamar un beneficio** para pedirlos.",
         "recheck": "Revisar de nuevo",
         "button": "Aún necesito ayuda",
         "dm_sent": "📬 Te mandé la revisión de Patreon por MD: {url}",
@@ -89,6 +91,7 @@ TEXT = table({
         "footer": "-# Ainda não resolveu? Abra um ticket e a equipe vai verificar.",
         "footer_first": "-# Fez os passos? Aperte **Verificar de novo** e eu olho o Patreon de novo. Se ainda não "
         "resolver, você poderá abrir um ticket.",
+        "perks": "🎨 Seu nível também inclui benefícios (penteado, roupa, skin de NPC). Aperte **Resgatar um benefício** para pedir os seus.",
         "recheck": "Verificar de novo",
         "button": "Ainda preciso de ajuda",
         "dm_sent": "📬 Te mandei a verificação do Patreon por DM: {url}",
@@ -146,6 +149,8 @@ def check_card(
     status = (member.patron_status if member else None) or ""
     status_text = t(TEXT, status, language) if status in TEXT["en"] else status
     body = t(TEXT, diagnosis, language, tiers=tiers, status=status_text)
+    if claim_button:
+        body += "\n\n" + t(TEXT, "perks", language)
     buttons = [claim_button] if claim_button else []
     buttons.append(discord.ui.Button(
         label=t(TEXT, "recheck", language), emoji="🔄", style=discord.ButtonStyle.primary,

@@ -89,6 +89,7 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "still_creating": "Your ticket is still being created. Please wait a moment.",
         "already_open": "You already have an open ticket: <#{channel_id}>. Please continue there.",
         "ready": "✅ Your ticket is ready: {channel}",
+        "moved": "I opened this in **{category}** instead of {picked}, it fits your request better. Your answers came along, nothing to redo.",
         "no_permission": "You can't do that here.",
         "close": "Close",
         "cancel": "Cancel",
@@ -142,6 +143,7 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "still_creating": "Tu ticket todavía se está creando. Espera un momento.",
         "already_open": "Ya tienes un ticket abierto: <#{channel_id}>. Continúa allí.",
         "ready": "✅ Tu ticket está listo: {channel}",
+        "moved": "Abrí esto en **{category}** en vez de {picked}, porque encaja mejor con tu solicitud. Tus respuestas ya están aquí, no tienes que repetir nada.",
         "no_permission": "No puedes hacer eso aquí.",
         "close": "Cerrar",
         "cancel": "Cancelar",
@@ -195,6 +197,7 @@ TEXT: dict[str, dict[str, str]] = i18n.table({
         "still_creating": "Seu ticket ainda está sendo criado. Aguarde um momento.",
         "already_open": "Você já tem um ticket aberto: <#{channel_id}>. Continue nele.",
         "ready": "✅ Seu ticket está pronto: {channel}",
+        "moved": "Abri isto em **{category}** em vez de {picked}, porque combina melhor com o seu pedido. Suas respostas já estão aqui, não precisa repetir nada.",
         "no_permission": "Você não pode fazer isso aqui.",
         "close": "Fechar",
         "cancel": "Cancelar",
@@ -399,7 +402,7 @@ CATEGORY_TEXT: dict[str, dict[str, CategoryText]] = i18n.table({
         ),
         "patreon": CategoryText(
             "Patreon & Beta Access",
-            "Whitelist not working, account linking, dev jar access",
+            "Redeem your perks (custom hair, clothing, NPC skin), beta access, account linking",
             "Patreon & Beta Access",
             (
                 ("Patreon email or name", "The email or name on your Patreon account"),
@@ -488,7 +491,7 @@ CATEGORY_TEXT: dict[str, dict[str, CategoryText]] = i18n.table({
         ),
         "patreon": CategoryText(
             "Patreon y acceso beta",
-            "La whitelist no funciona, vinculación de cuenta, acceso a dev jars",
+            "Reclama tus beneficios (pelo, ropa, skin de NPC), acceso beta, vinculación de cuenta",
             "Patreon y acceso beta",
             (
                 ("Correo o nombre de Patreon", "El correo o nombre de tu cuenta de Patreon"),
@@ -577,7 +580,7 @@ CATEGORY_TEXT: dict[str, dict[str, CategoryText]] = i18n.table({
         ),
         "patreon": CategoryText(
             "Patreon e acesso beta",
-            "Whitelist não funciona, vinculação de conta, acesso a dev jars",
+            "Resgate seus benefícios (cabelo, roupa, skin de NPC), acesso beta, vinculação de conta",
             "Patreon e acesso beta",
             (
                 ("E-mail ou nome do Patreon", "O e-mail ou nome da sua conta do Patreon"),
@@ -812,6 +815,12 @@ def language_row(language: str) -> discord.ui.ActionRow:
     )
 
 
+def moved_notice(picked: TicketCategory, category: TicketCategory, language: str) -> discord.ui.DesignerView:
+    """The intake AI opened the ticket in a better fitting category than the one picked."""
+    names = {"category": category.text(language).label, "picked": picked.text(language).label}
+    return notice(f"🔀 {t(language, 'moved', **names)}")
+
+
 def language_set(language: str) -> discord.ui.DesignerView:
     """What the picker turns into once someone chose."""
     return notice(f"🌐 {t(language, 'language_set', name=LANGUAGES[language][1])}")
@@ -822,26 +831,27 @@ def language_changed(language: str, mention: str) -> discord.ui.DesignerView:
 
 
 def control_row(ai_enabled: bool = True, language: str = "en") -> discord.ui.ActionRow:
-    """Close (in the ticket's language, the owner uses it too), the staff-only AI toggle (doubles as its status) and
-    Summary, while the ticket is open. Every state change swaps this whole row, so all three buttons stay."""
+    """While the ticket is open: Summary, the staff-only AI toggle (doubles as its status) and Close last (in the
+    ticket's language, the owner uses it too). Rows go main action, switches, the red button at the end. Every state
+    change swaps this whole row, so all three buttons stay."""
     return discord.ui.ActionRow(
-        discord.ui.Button(
-            label=t(language, "close"), emoji="🔒", style=discord.ButtonStyle.danger, custom_id=CLOSE_BUTTON_ID
-        ),
+        discord.ui.Button(label="Summary", emoji="📋", style=discord.ButtonStyle.secondary, custom_id=SUMMARY_BUTTON_ID),
         discord.ui.Button(
             label="AI support: On" if ai_enabled else "AI support: Off",
             emoji="🤖",
             style=discord.ButtonStyle.success if ai_enabled else discord.ButtonStyle.secondary,
             custom_id=AI_BUTTON_ID,
         ),
-        discord.ui.Button(label="Summary", emoji="📋", style=discord.ButtonStyle.secondary, custom_id=SUMMARY_BUTTON_ID),
+        discord.ui.Button(
+            label=t(language, "close"), emoji="🔒", style=discord.ButtonStyle.danger, custom_id=CLOSE_BUTTON_ID
+        ),
         id=ACTIONS_ID,
     )
 
 
 def closed_row(url: str | None = None, *, saving: bool = False, auto_close: bool = False) -> discord.ui.ActionRow:
-    """Transcript slot ("Saving…" while the close archives it, then a link to the page, or Retry if that failed), the
-    staff Auto-close toggle (labelled with what a click does: on by default, so it reads "Keep"), Re-Open and Delete."""
+    """Transcript slot ("Saving…" while the close archives it, then a link to the page, or Retry if that failed),
+    Re-Open, the staff Auto-close toggle (labelled with what a click does: on by default, so it reads "Keep"), Delete."""
     if saving:
         transcript = discord.ui.Button(label="Saving transcript…", custom_id=TRANSCRIPT_BUTTON_ID, disabled=True)
     elif url:
@@ -850,13 +860,13 @@ def closed_row(url: str | None = None, *, saving: bool = False, auto_close: bool
         transcript = discord.ui.Button(label="Retry transcript", emoji="📄", custom_id=TRANSCRIPT_BUTTON_ID)
     return discord.ui.ActionRow(
         transcript,
+        discord.ui.Button(label="Re-Open", emoji="🔓", style=discord.ButtonStyle.success, custom_id=REOPEN_BUTTON_ID),
         discord.ui.Button(
             label="Keep (cancel auto-close)" if auto_close else "Auto-close",
             emoji="📌" if auto_close else "⏱️",
             style=discord.ButtonStyle.secondary if auto_close else discord.ButtonStyle.success,
             custom_id=AUTOCLOSE_BUTTON_ID,
         ),
-        discord.ui.Button(label="Re-Open", emoji="🔓", style=discord.ButtonStyle.success, custom_id=REOPEN_BUTTON_ID),
         discord.ui.Button(label="Delete", emoji="🗑️", style=discord.ButtonStyle.danger, custom_id=DELETE_BUTTON_ID),
         id=ACTIONS_ID,
     )
@@ -1140,6 +1150,7 @@ class TicketModal(discord.ui.DesignerModal):
             self.category,
             [(label, value) for label, value in answers if value],
             language=self.language,
+            reroute=True,
         )
 
 

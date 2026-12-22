@@ -95,7 +95,7 @@ def normalize(path: Any) -> str | None:
     return path if area_of(path) else None
 
 
-def _service(settings: Any) -> GitHubService:
+def _service(settings: Any, repo: str | None = None) -> GitHubService:
     return GitHubService(
         auth=GitHubAppAuth(
             app_id=settings.GH_APP_ID,
@@ -103,7 +103,7 @@ def _service(settings: Any) -> GitHubService:
             private_key_pem=settings.GH_APP_PRIVATE_KEY_PEM,
         ),
         owner=settings.GITHUB_OWNER,
-        repo=settings.GITHUB_DEFAULT_REPO,
+        repo=repo or settings.GITHUB_DEFAULT_REPO,
         base_branch=settings.GITHUB_BASE_BRANCH,
     )
 

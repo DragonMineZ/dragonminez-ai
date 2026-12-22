@@ -25,6 +25,7 @@ class PerkClaim:
     decided_by: int | None = None
     notion_page_id: str | None = None
     pr_url: str | None = None
+    hair_code: str = ""  # the hair they built themselves (services/hair_codes); "" = the team makes it
 
 
 def can_claim(member: PatreonMember | None, perk_tier_titles) -> bool:
@@ -51,6 +52,7 @@ def _claim(row) -> PerkClaim:
         decided_by=row["decided_by"],
         notion_page_id=row["notion_page_id"],
         pr_url=row["pr_url"],
+        hair_code=row["hair_code"],
     )
 
 
@@ -65,7 +67,9 @@ async def list_claims(discord_user_id: int) -> list[PerkClaim]:
     return [_claim(row) for row in rows]
 
 
-async def claim(*, discord_user_id: int, perk: str, minecraft_username: str, details: str) -> int | None:
+async def claim(
+    *, discord_user_id: int, perk: str, minecraft_username: str, details: str, hair_code: str = ""
+) -> int | None:
     """The new claim's id, or None when they already hold this perk (the unique index decides, so two submits
     racing each other can't both win)."""
     if perk not in PERKS:
@@ -74,12 +78,12 @@ async def claim(*, discord_user_id: int, perk: str, minecraft_username: str, det
     async with pool.acquire() as conn:
         return await conn.fetchval(
             """
-            INSERT INTO patreon_perk_claims (discord_user_id, perk, minecraft_username, details)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO patreon_perk_claims (discord_user_id, perk, minecraft_username, details, hair_code)
+            VALUES ($1, $2, $3, $4, $5)
             ON CONFLICT (discord_user_id, perk) WHERE status <> 'rejected' DO NOTHING
             RETURNING id
             """,
-            discord_user_id, perk, minecraft_username, details,
+            discord_user_id, perk, minecraft_username, details, hair_code,
         )
 
 

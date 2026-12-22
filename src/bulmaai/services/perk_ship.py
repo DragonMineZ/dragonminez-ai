@@ -1,8 +1,9 @@
-"""Turning a finished Patreon perk into a pull request on the mod repo, the way Yuseix adds them by hand.
+"""Turning a finished Patreon perk into a pull request on the mod repo, the way the team adds them by hand.
 
-Custom clothing (a standard no-helmet armor set, like `scarletblaze`): the two textures, one MainItems line, one
+Custom clothing, on the 2.x mod (a standard no-helmet armor set, like `scarletblaze`): the two textures, one MainItems line, one
 item-model line, three weaponleveling tag entries and three en_us lines. Outfits with their own model need new Java
-and stay manual. Hairstyles: one `register(<next id>, "<code>")` line in HairPresets with a comment naming it.
+and stay manual. Hairstyles, on the 3.0 mod (HAIR_REPO; patrons play 3.0, Bruno, 2026-12-21): a class with the code,
+its line and tag entry in the default hair presets, and the two generated files.
 
 Every edit is plain text inserted next to the newest entry of its kind, keeping the file's own line endings, so the
 diff looks like a hand-made one. A person reviews and merges the PR; the bot never merges."""
@@ -10,6 +11,8 @@ diff looks like a hand-made one. A person reviews and merges the PR; the bot nev
 import json
 import re
 from dataclasses import dataclass
+
+from bulmaai.services import hair_codes
 
 MAIN_ITEMS = "src/main/java/com/dragonminez/common/init/MainItems.java"
 ITEM_MODELS = "src/main/java/com/dragonminez/common/datagen/DMZItemModelProvider.java"
@@ -19,14 +22,21 @@ TAGS = {
     "chestplate": "src/main/resources/data/weaponleveling/tags/items/chestplates.json",
     "leggings": "src/main/resources/data/weaponleveling/tags/items/leggings.json",
 }
-HAIR_PRESETS = "src/main/java/com/dragonminez/common/hair/HairPresets.java"
+HAIR_REPO, HAIR_BASE = "dragonminez-30", "main"
+_HAIR_JAVA = "common/src/main/java/com/dragonminez/content/defaults/hair/"
+_GENERATED = "common/src/generated/resources/data/dragonminez/"
+HAIR_DEFAULTS = _HAIR_JAVA + "DefaultHairPresets.java"
+HAIR_TABLE = _HAIR_JAVA + "HairPresetTable.java"
+HORN_PRESETS = _HAIR_JAVA + "HornPresets.java"
+HAIR_CODE_FILE = _HAIR_JAVA + "PatreonHairCode{order}.java"
+HAIR_TAG = _GENERATED + "tags/dragonminez/hair_preset/hair.json"
+HAIR_PRESET_FILE = _GENERATED + "dragonminez/hair_preset/preset_{order}.json"
+HAIR_FILES = (HAIR_DEFAULTS, HAIR_TABLE, HORN_PRESETS, HAIR_TAG)
 ARMOR_TEXTURE = "src/main/resources/assets/dragonminez/textures/armor/{id}_layer{n}.png"
 
 ARMOR_FILES = (MAIN_ITEMS, ITEM_MODELS, LANG, *TAGS.values())
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 MAX_TEXTURE_BYTES = 512 * 1024
-HAIR_CODE = re.compile(r"^DMZF\d+:[A-Za-z0-9_\-]+$")
-MAX_HAIR_CODE = 20_000
 # What a name or Minecraft username may hold before it goes into Java comments, JSON and the PR: no backslash (Java
 # reads \u000a as a line break even inside a // comment), quotes, backticks, @ or control characters.
 SAFE_TEXT = re.compile(r"^[\w .,'&()\-]{1,40}$")
@@ -45,6 +55,7 @@ class Change:
     binaries: dict[str, bytes]
     title: str
     branch: str
+    note: str = ""  # for whoever reviews the PR
 
 
 def _safe(value: str, what: str) -> str:
@@ -153,28 +164,72 @@ def armor_change(
     return Change(texts, binaries, f"feat: patreon armor {name}", f"perk/{claim_id}-{armor}")
 
 
-def hair_change(text: str, *, preset_name: str, code: str, patron: str, claim_id: int) -> Change:
-    """The PR for a hairstyle perk. text: HairPresets.java on the base branch. The new preset gets the next id."""
-    code = code.strip()
-    if len(code) > MAX_HAIR_CODE or not HAIR_CODE.match(code):
-        raise ShipError("That isn't a hair code from the editor (it starts with DMZF and has no spaces).")
-    ids = [int(found) for found in re.findall(r"^\s*register\((\d+),\s*\"", text, flags=re.M)]
-    if not ids:
-        raise ShipError("Couldn't find the hair presets in HairPresets.java. Add it by hand.")
-    name, patron = _safe(preset_name, "preset name"), _safe(patron, "Minecraft username")
-    new_text = _insert_after_last(
-        text, r'^\s*register\(\d+,\s*"', [f"// {name} Patreon ({patron})", f'register({max(ids) + 1}, "{code}");'],
-        "the hair preset",
+def _patron_code_file(order: int, code: str) -> str:
+    """One class per patron hair, in the mod's own HairCodes style: a text block wrapped at 120 columns, no comments."""
+    lines = "\n".join(" " * 16 + code[i:i + 104] for i in range(0, len(code), 104))
+    return (
+        "package com.dragonminez.content.defaults.hair;\n\n"
+        f"final class PatreonHairCode{order} {{\n"
+        f"    private PatreonHairCode{order}() {{\n    }}\n\n"
+        f'    static String code() {{\n        return """\n{lines}\n                """;\n    }}\n}}\n'
     )
+
+
+def hair_change(files: dict[str, str], *, preset_name: str, code: str, patron: str, claim_id: int) -> Change:
+    """The PR for a hairstyle perk on the 3.0 mod. files: the current text of HAIR_FILES on the base branch. The preset
+    takes the next free order after the hairs and the horns, and joins the tag of hairs every race with hair picks from.
+    ponytail: two hair PRs open at once take the same order and conflict; merge one, close the other and ship it again."""
+    try:
+        code = hair_codes.check(code.strip())
+    except hair_codes.HairCodeError:
+        raise ShipError("That isn't a complete hair code. Use the HairSalon link or the code as a .txt.") from None
+    name, patron = _safe(preset_name, "preset name"), _safe(patron, "Minecraft username")
+    presets, table = files[HAIR_DEFAULTS], files[HAIR_TABLE]
+    orders = [int(n) for n in re.findall(r"HairPresetTable\.preset\(set, (\d+),", presets)]
+    orders += [int(n) for n in re.findall(r"_ORDER = (\d+);", files[HORN_PRESETS])]
+    order = max(orders, default=0) + 1
+    presets = _insert_after_last(
+        presets, r"^\s*HairPresetTable\.preset\(set, \d+, .*\);\s*$",
+        [f"HairPresetTable.preset(set, {order}, PatreonHairCode{order}.code());"], "the hair preset",
+    )
+    presets, tagged = re.subn(
+        r"(orderTag\(set, HAIR_TAG, FIRST_HAIR_ORDER, LAST_HAIR_ORDER[^;)]*)\);", rf"\g<1>, {order});", presets
+    )
+    if "int... extraOrders" not in table:  # the first patron hair: the tag only took a range until now
+        for old, new in (
+            ("int firstOrder, int lastOrder) {", "int firstOrder, int lastOrder, int... extraOrders) {"),
+            ("        tag(set, path, presets.toArray(String[]::new));",
+             "        for (int order : extraOrders) {\n            presets.add(PRESET_PREFIX + order);\n        }\n"
+             "        tag(set, path, presets.toArray(String[]::new));"),
+        ):
+            tagged = tagged and table.count(old)
+            table = table.replace(old, new)
+    if tagged != 1:
+        raise ShipError("Couldn't find where the hair tag is made; the mod's files changed shape. Add it by hand.")
+    tag = json.loads(files[HAIR_TAG])
+    tag = {**tag, "values": [*tag["values"], f"dragonminez:preset_{order}"]}
+    preset = {"format_version": "1.0.0", "code": code, "order": order}
+    texts = {
+        HAIR_DEFAULTS: presets,
+        HAIR_TABLE: table,
+        HAIR_CODE_FILE.format(order=order): _patron_code_file(order, code),
+        HAIR_TAG: json.dumps(tag, indent=2) + "\n",
+        HAIR_PRESET_FILE.format(order=order): json.dumps(preset, indent=2) + "\n",
+    }
     slug = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-")[:30] or "hair"
-    return Change({HAIR_PRESETS: new_text}, {}, f"feat: patreon hair preset {name}", f"perk/{claim_id}-{slug}")
+    note = (
+        f"It's hairstyle {order} in character creation. Run `./gradlew :neoforge:runData` before merging: the races' "
+        "ready-made looks are picked from the hair list, so their generated files change too."
+    )
+    return Change(texts, {}, f"feat: patreon hair preset {name}", f"perk/{claim_id}-{slug}", note)
 
 
-def _body(*, perk_label: str, patron: str, ticket_url: str, made_by: str) -> str:
+def _body(*, perk_label: str, patron: str, ticket_url: str, made_by: str, note: str = "") -> str:
     made_by = re.sub(r"[^\w .'\-]", "", made_by) or "the perk team"  # nothing GitHub would turn into a mention
     return (
         f"Patreon perk: **{perk_label}** for `{patron}`, made by {made_by}.\n\n"
         f"Claim ticket: {ticket_url}\n\n"
+        + (f"{note}\n\n" if note else "") +
         "Opened by BulmaAI from the claim card. Review it, build it and merge it by hand; the bot never merges."
     )
 
@@ -219,13 +274,13 @@ async def _open_pr(github, base, base_sha, *, claim_id, perk, perk_label, patron
             existing_paths=existing,
         )
     elif perk == "hairstyle":
-        text, _sha = await github.get_file(HAIR_PRESETS, base_sha, strict=True)
-        change = hair_change(text, preset_name=display_name, code=code, patron=patron, claim_id=claim_id)
+        files = {path: (await github.get_file(path, base_sha, strict=True))[0] for path in HAIR_FILES}
+        change = hair_change(files, preset_name=display_name, code=code, patron=patron, claim_id=claim_id)
     else:
         raise ShipError("Only custom clothing and hairstyles can be shipped from Discord.")
     files = {path: text.encode("utf-8") for path, text in change.texts.items()} | change.binaries
     return await github.open_pr_with_files(
         base_sha=base_sha, base=base, branch=change.branch, files=files, message=change.title,
         title=("[TEST] " if test else "") + change.title, draft=test,
-        body=_body(perk_label=perk_label, patron=patron, ticket_url=ticket_url, made_by=made_by),
+        body=_body(perk_label=perk_label, patron=patron, ticket_url=ticket_url, made_by=made_by, note=change.note),
     )

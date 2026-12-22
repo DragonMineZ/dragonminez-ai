@@ -178,6 +178,7 @@ async def attach_channel(
     *,
     channel_id: int,
     channel_name: str,
+    category: str,
     language: str,
     control_message_id: int | None,
     pool: Any | None = None,
@@ -186,7 +187,7 @@ async def attach_channel(
     await resolved_pool.execute(
         """
         UPDATE tickets
-        SET channel_id = $2, channel_name = $3, language = $4, control_message_id = $5, status = 'open'
+        SET channel_id = $2, channel_name = $3, language = $4, control_message_id = $5, category = $6, status = 'open'
         WHERE ticket_id = $1
         """,
         ticket_id,
@@ -194,6 +195,7 @@ async def attach_channel(
         channel_name,
         language,
         control_message_id,
+        category,
     )
 
 

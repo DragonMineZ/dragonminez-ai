@@ -64,8 +64,9 @@ REPEAT_NOTE = (
     "do not restate it. Give a genuinely different next step, ask one targeted question, or hand off to staff."
 )
 CLARIFY_LOOP_NOTE = (
-    "You already asked the requester a clarifying question and they answered it. Do not ask another one: "
-    "answer with what you have now, or hand off to staff."
+    "You already asked the requester a clarifying question and they answered it. Answer with what you have now if "
+    "you can. Ask another question only if its answer lets you give the fix yourself. Otherwise hand off: say staff "
+    "will take it from here, and ask at most one question, only if its answer will help staff."
 )
 
 
@@ -92,6 +93,7 @@ class AgentResult(TypedDict, total=False):
     suggested_close: bool
     confidence: float | None
     kind: str | None
+    forced_handoff: bool  # code made it a handoff, so the reply may not say that staff take over
     staff_task: bool  # a handoff meant for the team (Patreon skin, commission...), not a failure
     model: str
     escalated: bool
@@ -572,10 +574,11 @@ def _tool_names_for_trace(tools: list[dict[str, Any]], tool_results: list[ToolCa
     return list(dict.fromkeys(names))
 
 
-def _is_clarify_loop(result: AgentResult, previous_replies: list[str]) -> bool:
-    """A second question in a row: paraphrased re-asks slip past the repeat check."""
-    # ponytail: "?" anywhere in the last reply counts as a question; a false hit only costs an escalation.
-    return result.get("kind") == "clarify" and bool(previous_replies) and "?" in previous_replies[-1]
+def _is_clarify_loop(result: AgentResult, previous_replies: list[str], *, asked: int = 1) -> bool:
+    """Another question after `asked` in a row: paraphrased re-asks slip past the repeat check."""
+    # ponytail: "?" anywhere in a reply counts as a question; a false hit only costs an escalation or an early handoff.
+    last = previous_replies[-asked:]
+    return result.get("kind") == "clarify" and len(last) == asked and all("?" in reply for reply in last)
 
 
 def _reply_suppressed(tool_results: list[ToolCallResult]) -> bool:
@@ -723,8 +726,13 @@ async def run_support_agent(
         if second.get("kind") is None:
             # A second pass sometimes drops the marker; a handoff must not silently become a plain reply.
             second["kind"] = result.get("kind")
-        if _is_repeat(second["reply"], previous_replies) or _is_clarify_loop(second, previous_replies):
+            second["forced_handoff"] = second["kind"] == "handoff"
+        # A second question in a row may go out (she reads the answer); a third goes to staff.
+        if second["kind"] != "handoff" and (
+            _is_repeat(second["reply"], previous_replies) or _is_clarify_loop(second, previous_replies, asked=2)
+        ):
             second["kind"] = "handoff"
+            second["forced_handoff"] = True
         if second["kind"] == "handoff":
             second["ask"] = None
         drafts.append(trace)

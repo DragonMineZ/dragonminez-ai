@@ -204,6 +204,12 @@ AI_PAUSED_TEXT = (
     "My AI circuits are recharging for today ⚡ I'll be back at 00:00 UTC. "
     "A staff member will help you in the meantime."
 )
+# Opens a reply that code, not the model, turned into a handoff: it may read like a normal answer or question.
+HANDOFF_LEAD_TEXT: dict[str, str] = {
+    "en": "I'm passing this to staff, a team member will take it from here. If I ask something below, your answer will help them.",
+    "es": "Le paso esto al staff, un miembro del equipo continuará desde aquí. Si pregunto algo abajo, tu respuesta les ayudará.",
+    "pt": "Vou passar isto para a equipe, um membro da staff vai continuar daqui. Se eu perguntar algo abaixo, sua resposta vai ajudá-los.",
+}
 RESOLVE_FAILED_TEXT = "Something went wrong, please try again."
 RESOLVE_PROMPT_TEXT: dict[str, dict[str, str]] = {
     "en": {
@@ -810,7 +816,8 @@ class AITicketsCog(ReloadableCog):
         task = self._pending_tasks.pop(pending_key, None)
         if task is None:
             return
-        if not task.done():
+        # An answer that hands off gets here from its own task: cancelling it would drop the staff ping.
+        if not task.done() and task is not asyncio.current_task():
             task.cancel()
 
     def _cancel_pending_task_for_message(
@@ -1794,8 +1801,10 @@ class AITicketsCog(ReloadableCog):
             feedback = False
             should_mark_escalated = False
             kind = result.get("kind")
-            if in_ticket and _asks_for_human(full_content(message)):
+            forced_handoff = bool(result.get("forced_handoff"))
+            if in_ticket and kind != "handoff" and _asks_for_human(full_content(message)):
                 kind = "handoff"
+                forced_handoff = True
 
             if in_ticket and not _is_ticket_channel(channel, settings=settings):
                 return  # closed while the model was thinking
@@ -1804,6 +1813,9 @@ class AITicketsCog(ReloadableCog):
             if public and reply_text and reply_text != "(no reply)" and not can_post_publicly(result):
                 reply_text = PUBLIC_FALLBACK_TEXT
             if reply_text and reply_text != "(no reply)":
+                if in_ticket and forced_handoff:
+                    lead = HANDOFF_LEAD_TEXT.get(language or result.get("language"), HANDOFF_LEAD_TEXT["en"])
+                    reply_text = f"{lead}\n\n{reply_text}"
                 outgoing_messages.append(reply_text)
                 should_mark_escalated = in_ticket and kind == "handoff"
                 if kind != "handoff" and reply_text != PUBLIC_FALLBACK_TEXT:

@@ -1291,6 +1291,43 @@ class AnswerControlsTests(unittest.IsolatedAsyncioTestCase):
         sent, _ = await answer({**base, "reply": "El staff lo revisará.", "kind": "handoff", "ask": SELECT})
         self.assertIsNone(sent["ask"])
 
+    async def test_a_handoff_answer_does_not_cancel_itself_before_staff_are_pinged(self) -> None:
+        cog = self._cog()
+        channel = self._ticket_channel()
+        channel.created_at = datetime.now(timezone.utc)
+        requester = types.SimpleNamespace(id=42, bot=False, name="goku", display_name="Goku")
+        stand_in = ai_tickets._ChoiceMessage(types.SimpleNamespace(user=requester, channel=channel, guild=None), "still", 55)
+        result = {
+            "tool_results": [], "confidence": 0.5, "suggested_close": False, "language": "en",
+            "reply": "Does the teleport drop you into empty sky?", "kind": "handoff", "ask": None,
+            "forced_handoff": True,
+        }
+
+        async def yields(*_args) -> None:
+            await asyncio.sleep(0)  # like the real DB call: where a cancelled task stops
+
+        async def process(_message) -> None:
+            await cog._answer_support(stand_in, in_ticket=True, in_dm=False, mention_request=False, member=None)
+
+        with (
+            patch.object(cog, "_process_support_message", process),
+            patch.object(cog, "_extract_image_context", AsyncMock(return_value={})),
+            patch.object(cog, "_build_history", AsyncMock(return_value=[])),
+            patch.object(cog, "_ticket_language", AsyncMock(return_value="en")),
+            patch("bulmaai.cogs.ai_tickets.run_support_agent", AsyncMock(return_value=result)),
+            patch.object(cog, "_send_messages_with_typing", AsyncMock(return_value=True)) as send,
+            patch("bulmaai.cogs.ai_tickets.set_ticket_ai_disabled", AsyncMock(side_effect=yields)),
+            patch.object(cog, "_sync_ticket_button", AsyncMock()) as button,
+            patch.object(cog, "_ping_escalation_roles", AsyncMock()) as ping,
+        ):
+            cog._schedule_support_response(stand_in, in_ticket=True)
+            await asyncio.gather(*cog._pending_tasks.values())
+
+        button.assert_awaited_once_with(channel.id, False)
+        ping.assert_awaited_once()
+        self.assertEqual(send.await_args.args[1], [f"{ai_tickets.HANDOFF_LEAD_TEXT['en']}\n\n{result['reply']}"])
+        self.assertEqual(cog._pending_tasks, {})
+
     async def test_a_public_reply_never_offers_an_upload(self) -> None:
         cog = self._cog()
         channel = self._public_channel()

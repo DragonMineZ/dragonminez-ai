@@ -673,7 +673,7 @@ class SupportAgentTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(create_message.await_count, 3)
         self.assertEqual((result["reply"], result["ask"], result["escalated"]), ("Maybe reinstall.", None, False))
 
-    async def test_second_clarify_in_a_row_escalates_and_hands_off_if_still_asking(self) -> None:
+    async def test_second_clarify_in_a_row_escalates_but_may_still_ask(self) -> None:
         messages = [
             {"role": "user", "content": "where are dev jars", "speaker_id": "123", "speaker_kind": "requester"},
             {"role": "assistant", "content": "Do you mean the patron channel?"},
@@ -688,8 +688,29 @@ class SupportAgentTests(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(create_message.await_count, 2)
-        self.assertIn("Do not ask another one", create_message.await_args_list[1].kwargs["system"][1]["text"])
-        self.assertEqual((result["kind"], result["escalated"]), ("handoff", True))
+        self.assertIn("only if its answer lets you", create_message.await_args_list[1].kwargs["system"][1]["text"])
+        self.assertEqual((result["kind"], result["escalated"]), ("clarify", True))
+        self.assertFalse(result.get("forced_handoff"))
+
+    async def test_third_clarify_in_a_row_hands_off(self) -> None:
+        def said(text):
+            return {"role": "user", "content": text, "speaker_id": "123", "speaker_kind": "requester"}
+
+        messages = [
+            said("the arena is missing"),
+            {"role": "assistant", "content": "Which of these matches your setup?"},
+            said("the first"),
+            {"role": "assistant", "content": "Does the teleport drop you into empty sky?"},
+            said("empty sky"),
+        ]
+        result, _, _ = await self._run(
+            [
+                _message("Is it a new world?\n[kind: clarify]\n[confidence: 0.9]"),
+                _message("Did you make this world recently?\n[kind: clarify]\n[confidence: 0.9]", response_id="r2"),
+            ],
+            messages=messages,
+        )
+        self.assertEqual((result["kind"], result["forced_handoff"]), ("handoff", True))
 
     async def test_escalation_falls_back_to_small_model_high_effort_when_big_pool_is_spent(self) -> None:
         result, create_message, _ = await self._run(
@@ -998,7 +1019,7 @@ class SupportAgentTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertTrue(create_message.await_args_list[1].kwargs["system"][1]["text"].endswith(REPEAT_NOTE))
         self.assertNotIn(REPEAT_NOTE, create_message.await_args_list[0].kwargs["system"][1]["text"])
-        self.assertEqual(result["kind"], "handoff")
+        self.assertEqual((result["kind"], result["forced_handoff"]), ("handoff", True))
 
 
 if __name__ == "__main__":

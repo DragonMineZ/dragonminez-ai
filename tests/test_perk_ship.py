@@ -9,6 +9,7 @@ from bulmaai.github.github_service import GitHubService
 from bulmaai.services import patreon_perks, perk_ship
 from bulmaai.services.perk_ship import ShipError
 from bulmaai.ui import patreon_perks as perks_ui
+from test_hair_codes import HAIR_CODE
 from test_patreon_perks import YUSEIX, _claim, _cog
 from test_tickets import click, make_ticket, member
 from v2_helpers import buttons, sent_message, text
@@ -28,11 +29,20 @@ FILES = {
     perk_ship.LANG: '{\n  "item.dragonminez.zamasu_armor_boots": "Zamasu Boots",\n  "item.dragonminez.sword": "Sword"\n}\n',
     **{path: TAG for path in perk_ship.TAGS.values()},
 }
-HAIR = (
-    "public class HairPresets {\n\tstatic {\n\t\t// Goku\n\t\tregister(1, \"DMZF1:aaa\");\n"
-    "\t\t// Gojo Patreon (Re:Wheezer)\n\t\tregister(27, \"DMZF1:bbb\");\n\t}\n"
-    "\tpublic static void register(int presetId, String code) {\n\t}\n}\n"
-)
+HAIR_FILES = {
+    perk_ship.HAIR_DEFAULTS: (
+        "        HairPresetTable.preset(set, 27, HairCodes5.preset27());\n"
+        "        HairPresetTable.preset(set, 28, HairCodes5.preset28(), HairCodes6.trunksSsj4());\n"
+        '        HairPresetTable.template(set, "default_ssj3", HairCodes6.defaultSsj3());\n'
+        "        HairPresetTable.orderTag(set, HAIR_TAG, FIRST_HAIR_ORDER, LAST_HAIR_ORDER);\n"
+    ),
+    perk_ship.HAIR_TABLE: (
+        "    static void orderTag(DefaultContentSet set, String path, int firstOrder, int lastOrder) {\n"
+        "        tag(set, path, presets.toArray(String[]::new));\n    }\n"
+    ),
+    perk_ship.HORN_PRESETS: "    static final int A_ORDER = 29;\n    static final int MAJIN_NO_ANTENNA_ORDER = 39;\n",
+    perk_ship.HAIR_TAG: '{\n  "format_version": "1.0.0",\n  "values": [\n    "dragonminez:preset_28"\n  ]\n}\n',
+}
 
 
 def _armor(**overrides):
@@ -84,7 +94,7 @@ class ArmorChangeTests(unittest.TestCase):
             with self.subTest(overrides), self.assertRaisesRegex(ShipError, "can only use"):
                 _armor(**overrides)
         with self.assertRaisesRegex(ShipError, "can only use"):
-            perk_ship.hair_change(HAIR, preset_name=r"x\u000ay", code="DMZF1:a", patron="Goku", claim_id=1)
+            perk_ship.hair_change(HAIR_FILES, preset_name=r"x\u000ay", code=HAIR_CODE, patron="Goku", claim_id=1)
 
     def test_a_change_that_would_break_json_is_refused(self):
         last_key = FILES | {perk_ship.LANG: '{\n  "item.dragonminez.zamasu_armor_boots": "Zamasu Boots"\n}\n'}
@@ -105,25 +115,45 @@ class ArmorChangeTests(unittest.TestCase):
 
 
 class HairChangeTests(unittest.TestCase):
-    def test_next_id_after_the_last_preset(self):
-        change = perk_ship.hair_change(HAIR, preset_name="Spiky Blue", code=" DMZF1:abc-_9 ", patron="Goku", claim_id=8)
-        self.assertIn(
-            '\t\tregister(27, "DMZF1:bbb");\n\t\t// Spiky Blue Patreon (Goku)\n\t\tregister(28, "DMZF1:abc-_9");\n\t}',
-            change.texts[perk_ship.HAIR_PRESETS],
-        )
+    def change(self, files=HAIR_FILES, **overrides):
+        values = dict(preset_name="Spiky Blue", code=f" {HAIR_CODE} ", patron="Goku", claim_id=8)
+        return perk_ship.hair_change(files, **(values | overrides))
+
+    def test_the_first_patron_hair_goes_after_the_horns_and_into_the_tag(self):
+        change = self.change()
+        presets, table = change.texts[perk_ship.HAIR_DEFAULTS], change.texts[perk_ship.HAIR_TABLE]
+        self.assertIn("trunksSsj4());\n        HairPresetTable.preset(set, 40, PatreonHairCode40.code());\n", presets)
+        self.assertIn("FIRST_HAIR_ORDER, LAST_HAIR_ORDER, 40);", presets)
+        self.assertIn("int lastOrder, int... extraOrders) {", table)
+        self.assertIn("for (int order : extraOrders) {", table)
+        self.assertIn(HAIR_CODE, change.texts[perk_ship.HAIR_CODE_FILE.format(order=40)])
+        self.assertEqual(json.loads(change.texts[perk_ship.HAIR_TAG])["values"][-1], "dragonminez:preset_40")
+        self.assertEqual(json.loads(change.texts[perk_ship.HAIR_PRESET_FILE.format(order=40)]),
+                         {"format_version": "1.0.0", "code": HAIR_CODE, "order": 40})
         self.assertEqual(change.branch, "perk/8-spiky-blue")
 
+    def test_the_next_one_builds_on_it(self):
+        first = self.change()
+        second = self.change(HAIR_FILES | {p: t for p, t in first.texts.items() if p in HAIR_FILES})
+        self.assertIn("LAST_HAIR_ORDER, 40, 41);", second.texts[perk_ship.HAIR_DEFAULTS])
+        self.assertEqual(second.texts[perk_ship.HAIR_TABLE], first.texts[perk_ship.HAIR_TABLE])
+
+    def test_files_that_changed_shape_are_refused(self):
+        for path in (perk_ship.HAIR_DEFAULTS, perk_ship.HAIR_TABLE):
+            with self.subTest(path), self.assertRaisesRegex(ShipError, "changed shape"):
+                self.change(HAIR_FILES | {path: "nothing\n"})
+
     def test_bad_codes_are_refused(self):
-        for code in ("hello", "DMZF1:has space", "DMZF1:" + "a" * perk_ship.MAX_HAIR_CODE, 'DMZF1:a");evil("'):
+        for code in ("hello", "DMZF1:has space", HAIR_CODE[:-4], "DMZF22:" + "a" * 50_000, 'DMZF1:a");evil("'):
             with self.subTest(code[:20]), self.assertRaises(ShipError):
-                perk_ship.hair_change(HAIR, preset_name="X", code=code, patron="x", claim_id=1)
+                self.change(code=code)
 
 
 class OpenPrTests(unittest.IsolatedAsyncioTestCase):
     def github(self):
         return SimpleNamespace(
             head_sha=AsyncMock(return_value="base1"),
-            get_file=AsyncMock(side_effect=lambda path, ref, strict=False: (FILES.get(path, HAIR), "blob")),
+            get_file=AsyncMock(side_effect=lambda path, ref, strict=False: ((FILES | HAIR_FILES)[path], "blob")),
             list_tree=AsyncMock(return_value=[]),
             open_pr_with_files=AsyncMock(return_value="https://github.com/o/r/pull/9"),
         )
@@ -148,10 +178,11 @@ class OpenPrTests(unittest.IsolatedAsyncioTestCase):
         github = self.github()
         await perk_ship.open_pr(
             github, base="main", claim_id=7, perk="hairstyle", perk_label="Custom hairstyle", patron="Goku",
-            ticket_url="x", made_by="Yuse", display_name="Spiky", code="DMZF1:abc", test=True,
+            ticket_url="x", made_by="Yuse", display_name="Spiky", code=HAIR_CODE, test=True,
         )
         kwargs = github.open_pr_with_files.await_args.kwargs
         self.assertEqual((kwargs["title"], kwargs["draft"]), ("[TEST] feat: patreon hair preset Spiky", True))
+        self.assertIn("runData", kwargs["body"])
 
     async def test_npc_skins_cant_ship(self):
         with self.assertRaises(ShipError):

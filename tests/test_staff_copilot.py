@@ -140,9 +140,9 @@ def fake_client(payload):
 
 
 class ControlRowTests(unittest.IsolatedAsyncioTestCase):
-    def test_the_row_ends_with_summary_for_staff(self):
+    def test_the_row_starts_with_summary_for_staff(self):
         row = views.control_row()
-        summary = row.children[-1]
+        summary = row.children[0]
         self.assertEqual(
             (summary.custom_id, summary.label, str(summary.emoji), summary.style),
             (views.SUMMARY_BUTTON_ID, "Summary", "📋", discord.ButtonStyle.secondary),
@@ -158,7 +158,7 @@ class ControlRowTests(unittest.IsolatedAsyncioTestCase):
         ):
             await cog.refresh_ai_button(900, False)
         row = set_buttons.await_args.args[2]
-        self.assertEqual(row.children[-1].custom_id, views.SUMMARY_BUTTON_ID)
+        self.assertEqual(row.children[0].custom_id, views.SUMMARY_BUTTON_ID)
 
     async def test_on_interaction_routes_the_summary_and_ignores_old_draft_controls(self):
         cog = tickets_cog()

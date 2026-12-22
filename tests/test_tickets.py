@@ -25,8 +25,8 @@ OWNER_ROLE, ADMIN_ROLE, MOD_ROLE, HELPER_ROLE, TESTER_ROLE = 11, 12, 13, 14, 15
 EN_ROLE, ES_ROLE, PT_ROLE = 21, 22, 23
 OWNER_ID, STAFF_ID = 100, 200
 # The open ticket's button row, in order; every swap of the row (AI toggle, re-open, language) keeps all of it.
-CONTROL_IDS = ["ticket_btn_close", views.AI_BUTTON_ID, views.SUMMARY_BUTTON_ID]
-CLOSED_IDS = ["ticket_btn_transcript", views.AUTOCLOSE_BUTTON_ID, "ticket_btn_reopen", "ticket_btn_delete"]
+CONTROL_IDS = [views.SUMMARY_BUTTON_ID, views.AI_BUTTON_ID, "ticket_btn_close"]
+CLOSED_IDS = ["ticket_btn_transcript", "ticket_btn_reopen", views.AUTOCLOSE_BUTTON_ID, "ticket_btn_delete"]
 
 SETTINGS = SimpleNamespace(
     panel_owner_role_ids=(OWNER_ROLE,),
@@ -237,7 +237,7 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
         interaction = SimpleNamespace(client=SimpleNamespace(get_cog=lambda name: cog))
         await modal.callback(interaction)
         cog.create_ticket.assert_awaited_once_with(
-            interaction, views.CATEGORIES["other"], [("Subject", "Ajuda")], language="pt"
+            interaction, views.CATEGORIES["other"], [("Subject", "Ajuda")], language="pt", reroute=True
         )
 
     def panel_pick(self, user, ephemeral=False, key="bug"):
@@ -310,10 +310,10 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
         for row in (views.control_row(), views.closed_row()):
             self.assertEqual(row.id, views.ACTIONS_ID)
 
-    def test_control_row_is_close_ai_and_summary_without_solved_or_draft(self):
+    def test_control_row_is_summary_ai_and_close_without_solved_or_draft(self):
         row = views.control_row(True, "es")
         self.assertEqual(custom_ids(row), CONTROL_IDS)
-        close, ai, summary = row.children
+        summary, ai, close = row.children
         self.assertEqual((close.label, str(close.emoji), close.style), ("Cerrar", "🔒", discord.ButtonStyle.danger))
         self.assertEqual((ai.label, ai.style), ("AI support: On", discord.ButtonStyle.success))
         self.assertEqual((summary.label, str(summary.emoji)), ("Summary", "📋"))
@@ -327,7 +327,7 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
             (on.label, str(on.emoji), on.style), ("Keep (cancel auto-close)", "📌", discord.ButtonStyle.secondary)
         )
         row = views.closed_row("https://t/x")
-        self.assertEqual([b.label for b in row.children], ["Transcript", "Auto-close", "Re-Open", "Delete"])
+        self.assertEqual([b.label for b in row.children], ["Transcript", "Re-Open", "Auto-close", "Delete"])
 
     async def test_closed_card_shows_the_deadline_only_when_auto_close_is_on(self):
         when = datetime(2099, 1, 1, tzinfo=timezone.utc)
@@ -441,7 +441,7 @@ class FormTests(unittest.IsolatedAsyncioTestCase):
         select = view.get_item(views.LANG_ROW_ID).children[0]
         self.assertEqual([o.value for o in select.options if o.default], ["es"])
         self.assertEqual(custom_ids(view.get_item(views.ACTIONS_ID)), CONTROL_IDS)
-        self.assertEqual(view.get_item(views.ACTIONS_ID).children[0].label, "Cerrar")
+        self.assertEqual(view.get_item(views.ACTIONS_ID).children[-1].label, "Cerrar")
 
     async def test_member_dms_are_in_the_ticket_language(self):
         channel = SimpleNamespace(
@@ -644,11 +644,15 @@ class FakeOpenAI:
 class IntakeTests(unittest.IsolatedAsyncioTestCase):
     async def test_intake_sanitizes_model_output(self):
         client = FakeOpenAI(
-            {"channel_slug": "@everyone Crash!!", "language": "fr", "summary": "See https://evil.example and @everyone"}
+            {"channel_slug": "@everyone Crash!!", "language": "fr", "summary": "See https://evil.example and @everyone",
+             "category": "nope", "wants_perk": "yes"}
         )
         intake = await triage_intake(
-            "Bug", [("Summary", "boom")], model="claude-haiku-5-5", fallback_slug="bug", client=client
+            "bug", [("Summary", "boom")], model="claude-haiku-5-5", fallback_slug="bug", client=client,
+            categories={"bug": "Bugs"},
         )
+        self.assertIsNone(intake.category)  # not one of ours
+        self.assertFalse(intake.wants_perk)
         self.assertEqual(intake.channel_slug, "everyone-crash")
         self.assertEqual(intake.language, "en")
         self.assertNotIn("evil.example", intake.summary)
@@ -1450,7 +1454,7 @@ class AiToggleTests(unittest.IsolatedAsyncioTestCase):
         labels = [(item.label, item.disabled) for item in walk(busy) if isinstance(item, discord.ui.Button)]
         self.assertEqual(
             labels,
-            [("Close", True), (v2.WORKING, True), ("Summary", True)],
+            [("Summary", True), (v2.WORKING, True), ("Close", True)],
         )
 
 
@@ -1460,7 +1464,7 @@ class BusyCardTests(unittest.IsolatedAsyncioTestCase):
         card.remove_item(views.ACTIONS_ID)
         card.add_item(views.closed_row("https://tickets.example/t/x"))
         view = v2.busy(discord.ui.DesignerView.from_message(sent_message(card), timeout=None), views.DELETE_BUTTON_ID)
-        link, auto_close, reopen, delete = [item for item in walk(view) if isinstance(item, discord.ui.Button)]
+        link, reopen, auto_close, delete = [item for item in walk(view) if isinstance(item, discord.ui.Button)]
         self.assertEqual((auto_close.label, auto_close.disabled), ("Auto-close", True))
         self.assertEqual((link.url, link.label, link.disabled), ("https://tickets.example/t/x", "Transcript", False))
         self.assertEqual((reopen.label, reopen.disabled, str(reopen.emoji)), ("Re-Open", True, "🔓"))
@@ -1793,7 +1797,8 @@ class SupportLanguageTests(unittest.IsolatedAsyncioTestCase):
         unset = SimpleNamespace(announcement_role_en_id=None, announcement_role_es_id=ES_ROLE, announcement_role_pt_id=None)
         self.assertEqual(role_languages(member(1, EN_ROLE, ES_ROLE), unset), ["es"])
 
-    async def create(self, *role_ids, language=None, category="bug", translation=None, team_only=False):
+    async def create(self, *role_ids, language=None, category="bug", translation=None, team_only=False, fits=None,
+                     wants_perk=False, offered=False, reroute=True):
         cog = make_cog()
         owner = MagicMock(spec=discord.Member)
         owner.id, owner.mention = OWNER_ID, f"<@{OWNER_ID}>"
@@ -1817,22 +1822,26 @@ class SupportLanguageTests(unittest.IsolatedAsyncioTestCase):
         )
         ai_cog = SimpleNamespace(answer_new_ticket=AsyncMock(), set_ticket_ai_enabled=AsyncMock())
         cog.bot.get_cog = lambda name: ai_cog if name == "AITicketsCog" else None
-        intake = TicketIntake(channel_slug="crash", language="pt", summary="")
+        intake = TicketIntake(channel_slug="crash", language="pt", summary="", category=fits, wants_perk=wants_perk)
         with (
             patch.object(cog_module, "reserve_ticket", AsyncMock(return_value=make_ticket(channel_id=None, status="creating"))) as reserve,
             patch.object(cog_module, "attach_channel", AsyncMock()) as attach,
             patch.object(cog_module, "build_overwrites", return_value={}) as overwrites,
             patch.object(cog, "_triage", AsyncMock(return_value=intake)),
+            patch.object(cog, "_offer_perk", AsyncMock(return_value=offered)) as offer,
             patch.object(cog, "_translate_request", AsyncMock(return_value=translation)) as translate,
         ):
             await cog.create_ticket(
-                interaction, views.CATEGORIES[category], [("Summary", "boom")], language=language, team_only=team_only
+                interaction, views.CATEGORIES[category], [("Summary", "boom")], language=language, team_only=team_only,
+                reroute=reroute,
             )
         return SimpleNamespace(
             mod_only=overwrites.call_args.kwargs["mod_only"],
             replies=[call.kwargs["content"] for call in interaction.edit_original_response.await_args_list],
             reserve=reserve.await_args.kwargs["language"],
             attach=attach.await_args.kwargs["language"],
+            category=attach.await_args.kwargs["category"],
+            offer=offer,
             answer=(call := ai_cog.answer_new_ticket.await_args) and call.kwargs["language"],
             ai_off=[c.args for c in ai_cog.set_ticket_ai_enabled.await_args_list],
             sends=channel.send.await_args_list,
@@ -1849,6 +1858,32 @@ class SupportLanguageTests(unittest.IsolatedAsyncioTestCase):
         args, kwargs = made.created
         self.assertEqual(args[0], "bug-crash-0042")
         self.assertEqual(kwargs["topic"], f"⚙️ Game-Breaking Bug · Ticket #0042 · {made.owner.mention}")
+
+    async def test_a_misfiled_request_opens_in_the_fitting_category_with_its_answers(self):
+        made = await self.create(EN_ROLE, category="contribute", fits="patreon")
+        self.assertEqual((made.category, made.created.args[0]), ("patreon", "patreon-crash-0042"))
+        self.assertIn("boom", texts(made.sends[0].kwargs["view"]))
+        self.assertIn("**Patreon & Beta Access** instead of Contributing", texts(made.sends[1].kwargs["view"]))
+        self.assertEqual(made.ai_off, [])  # Contributing starts with the AI off, Patreon doesn't
+        self.assertEqual(made.answer, "en")
+
+    async def test_the_category_stays_when_it_fits_or_must(self):
+        for category, fits, reroute in (
+            ("bug", "bug", True), ("bug", None, True), ("report", "other", True), ("bug", "patreon", False),
+        ):
+            with self.subTest(category=category, fits=fits):
+                made = await self.create(EN_ROLE, category=category, fits=fits, reroute=reroute)
+                self.assertEqual(made.category, category)
+                self.assertEqual(len(made.sends), 1)
+
+    async def test_a_perk_request_gets_the_claim_button_instead_of_an_ai_answer(self):
+        made = await self.create(EN_ROLE, category="contribute", fits="patreon", wants_perk=True, offered=True)
+        made.offer.assert_awaited_once()
+        self.assertIsNone(made.answer)
+        made = await self.create(EN_ROLE, category="patreon", wants_perk=True, offered=False)
+        self.assertEqual(made.answer, "en")  # nothing to claim: the AI answers
+        made = await self.create(EN_ROLE, category="patreon", wants_perk=True, team_only=True)
+        made.offer.assert_not_awaited()
 
     async def test_the_welcome_card_is_pinned_and_the_pin_notice_removed(self):
         made = await self.create(EN_ROLE)

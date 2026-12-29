@@ -4,8 +4,12 @@ import http.client
 import secrets
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from pathlib import Path
+from unittest.mock import patch
 
+from bulmaai.services import release_webhook
 from bulmaai.services.release_webhook import (
     MAX_RAW_BODY_BYTES,
     ReleaseWebhookHttpResponse,
@@ -81,6 +85,31 @@ class WebhookServerTests(unittest.TestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual(response.getheader("Content-Type"), "image/webp")
         self.assertEqual(body, b"image-bytes")
+
+    def test_large_downloads_are_capped_and_give_their_slot_back(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch.object(release_webhook, "LARGE_FILE_BYTES", 4), patch.object(
+            release_webhook, "MAX_LARGE_DOWNLOADS", 1
+        ):
+            path = Path(tmp) / "mod.jar"
+            path.write_bytes(b"jar-bytes")
+            register_extra_get_route(
+                path_prefix="/builds/",
+                handle_request=lambda p, q: ReleaseWebhookHttpResponse(status=200, body=b"", file_path=path),
+            )
+            server = ReleaseWebhookServer(host="127.0.0.1", port=0)
+            server.start()
+            self.addCleanup(server.stop)
+            url = "http://{}:{}/builds/mod.jar".format(*server._server.server_address)
+            for _ in range(3):
+                with urllib.request.urlopen(url, timeout=5) as response:
+                    self.assertEqual(response.read(), b"jar-bytes")
+                self.assertTrue(server._large_slots.acquire(timeout=5))
+                server._large_slots.release()
+            server._large_slots.acquire()
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(url, timeout=5)
+            self.assertEqual(caught.exception.code, 503)
+            caught.exception.close()
 
     def test_bad_or_oversized_content_length_is_rejected_before_reading(self) -> None:
         register_extra_raw_webhook_route(

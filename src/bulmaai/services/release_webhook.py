@@ -20,6 +20,12 @@ MAX_RAW_BODY_BYTES = 8 * 1024 * 1024
 # ponytail: fixed cap on in-flight connections, excess gets an immediate 503 instead of a queue.
 MAX_CONCURRENT_REQUESTS = 32
 REQUEST_TIMEOUT_SECONDS = 10
+# Build downloads (cogs/builds) hold a connection for minutes; they never take all of them, or the webhooks and
+# the mod's live whitelist would get the 503s.
+LARGE_FILE_BYTES = 8 * 1024 * 1024
+MAX_LARGE_DOWNLOADS = 16
+# The socket timeout covers one whole write, so a small chunk keeps slow connections alive.
+FILE_CHUNK_BYTES = 64 * 1024
 # ponytail: any 16+ char [\w-] run is treated as a token; a shorter secret in a path would still be logged.
 _TOKEN_LIKE_RE = re.compile(r"[\w-]{16,}")
 
@@ -152,6 +158,7 @@ class ReleaseWebhookServer:
         self._server: ThreadingHTTPServer | None = None
         self._thread: threading.Thread | None = None
         self._slots = threading.BoundedSemaphore(MAX_CONCURRENT_REQUESTS)
+        self._large_slots = threading.BoundedSemaphore(MAX_LARGE_DOWNLOADS)
 
     def start(self) -> None:
         if self._server is not None:
@@ -202,6 +209,13 @@ class ReleaseWebhookServer:
                     self._send_http_response(text_http_response(404, "Not found"))
                     return
 
+                large = file_size > LARGE_FILE_BYTES
+                if large and not owner._large_slots.acquire(blocking=False):
+                    file_handle.close()
+                    self._send_http_response(
+                        text_http_response(503, "Too many downloads right now. Try again in a few minutes.")
+                    )
+                    return
                 try:
                     with file_handle as handle:
                         self.send_response(response.status)
@@ -210,12 +224,15 @@ class ReleaseWebhookServer:
                         for name, value in response.headers:
                             self.send_header(name, value)
                         self.end_headers()
-                        while chunk := handle.read(1024 * 1024):
+                        while chunk := handle.read(FILE_CHUNK_BYTES):
                             self.wfile.write(chunk)
                 except (BrokenPipeError, ConnectionResetError, TimeoutError) as error:
                     log.info("Client disconnected while streaming webhook file response: %s", error)
                 except OSError:
                     log.exception("Failed to stream webhook file response")
+                finally:
+                    if large:
+                        owner._large_slots.release()
 
             def do_POST(self) -> None:
                 limit = MAX_RAW_BODY_BYTES if self.path in _extra_raw_routes else MAX_BODY_BYTES

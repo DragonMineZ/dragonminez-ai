@@ -27,7 +27,7 @@ from bulmaai.utils.permissions import is_admin
 
 log = logging.getLogger(__name__)
 
-BUILDS_DIR = Path("data/builds")
+BUILDS_DIR = Path(__file__).resolve().parents[3] / "data" / "builds"
 ROUTE_PREFIX = "/builds/"
 SUFFIXES = (".jar", ".zip")
 MAX_FILES = 10
